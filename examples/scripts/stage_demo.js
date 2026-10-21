@@ -49,3 +49,18 @@ function interact(event) {
 function damaged(event) {
     print(event.getNpc().getDisplayName() + " took " + event.getAmount() + " (" + event.getSource() + ")");
 }
+
+// Scene timeline: every script gets one `stage` clock, advanced once per server tick and shared by every NPC the
+// script drives. Use it instead of counting in tick(), which fires once per NPC and would repeat a beat N times.
+//   stage.after(ticks, fn)    run once, after `ticks` ticks (20 ticks = 1 second); returns a handle
+//   stage.every(ticks, fn)    run every `ticks` ticks; returns a handle
+//   stage.cancel(handle)      stop one scheduled task
+//   stage.now()               ticks since the script was loaded
+//   stage.clear()             drop every task (end the scene)
+// Closures capture the NPC of the event that scheduled them, so each actor gets its own part:
+// function init(event) {
+//     var npc = event.getNpc();
+//     stage.after(40, function () { npc.playClip("Wave", "once"); });
+//     stage.after(60, function () { npc.walkTo(0, 64, 0); });
+// }
+// A callback that throws is dropped and stops the script, like a failing event handler.

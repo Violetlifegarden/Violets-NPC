@@ -14,6 +14,9 @@ import javax.script.ScriptEngine
  * not pay for the lookup again, and the first real failure latches [errored] so a broken script cannot spam the log
  * every tick.
  *
+ * Each host owns one [stage] timeline, bound into its engine as the global `stage` before evaluation, so a scene's
+ * scheduled beats run once per server tick no matter how many NPCs the script serves.
+ *
  * Not thread-safe: scripts run on the server thread only.
  */
 class GlbScriptHost(
@@ -27,6 +30,9 @@ class GlbScriptHost(
     private val recent = ArrayDeque<String>()
     private var evaluated = false
 
+    /** This script's shared timeline clock (`stage` in script). Ticked by [GlbNpcScripts.serverTick]. */
+    val stage: GlbScriptStage = GlbScriptStage { fail(it) }
+
     /** Set once a script throws outside a missing-function lookup; the host then stops running it. */
     var errored = false
         private set
@@ -38,6 +44,8 @@ class GlbScriptHost(
             engine.context.writer = PrintWriter(captured, true)
             engine.context.errorWriter = PrintWriter(captured, true)
             try {
+                // Bind the timeline before evaluation so the source can reference `stage` at top level too.
+                engine.put("stage", stage)
                 engine.eval(sources.joinToString("\n"))
                 evaluated = true
             } catch (t: Throwable) {
@@ -57,6 +65,15 @@ class GlbScriptHost(
 
     /** The last [MAX_LOG] lines the script printed, oldest first. */
     fun console(): List<String> = recent.toList()
+
+    /**
+     * Advances the timeline clock by one tick and flushes whatever its callbacks printed, so `print` inside a
+     * scheduled beat shows up in the console at that beat instead of waiting for the script's next event.
+     */
+    fun tickStage() {
+        stage.tick()
+        drain()
+    }
 
     private fun fail(t: Throwable) {
         errored = true

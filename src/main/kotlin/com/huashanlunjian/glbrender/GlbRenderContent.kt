@@ -23,6 +23,7 @@ import net.neoforged.neoforge.event.RegisterCommandsEvent
 import net.neoforged.neoforge.event.entity.EntityAttributeCreationEvent
 import net.neoforged.neoforge.event.entity.player.PlayerEvent
 import net.neoforged.neoforge.event.server.ServerStartedEvent
+import net.neoforged.neoforge.event.tick.ServerTickEvent
 import net.neoforged.neoforge.registries.DeferredHolder
 import net.neoforged.neoforge.registries.DeferredRegister
 import java.util.function.Consumer
@@ -91,6 +92,12 @@ object GlbRenderContent {
             EventPriority.NORMAL,
             ServerStartedEvent::class.java,
             Consumer { GlbNpcScripts.reload() },
+        )
+        // Scene timelines tick once per server tick; a script's per-NPC tick events cannot serve as one shared clock.
+        NeoForge.EVENT_BUS.addListener(
+            EventPriority.NORMAL,
+            ServerTickEvent.Post::class.java,
+            Consumer { GlbNpcScripts.serverTick() },
         )
         NeoForge.EVENT_BUS.addListener(
             EventPriority.NORMAL,

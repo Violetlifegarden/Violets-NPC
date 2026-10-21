@@ -2,6 +2,7 @@ package com.huashanlunjian.glbrender.tools
 
 import com.huashanlunjian.glbrender.npc.script.GlbScriptEngines
 import com.huashanlunjian.glbrender.npc.script.GlbScriptHost
+import com.huashanlunjian.glbrender.npc.script.GlbScriptStage
 import com.huashanlunjian.glbrender.npc.script.GlbScriptTimers
 import java.util.UUID
 
@@ -110,6 +111,66 @@ fun main() {
     check(timers.start("t0", 10, true)) { "restart at the cap was rejected" }
     timers.clear()
     check(timers.size == 0) { "clear left timers behind" }
+
+    // Scene timeline (`stage`): one clock per script, advanced exactly once per server tick, not once per NPC.
+    val stage = GlbScriptStage()
+    val beats = mutableListOf<String>()
+    val once = stage.after(3, Runnable { beats += "once" })
+    val beat = stage.every(2, Runnable { beats += "beat" })
+    check(once != 0 && beat != 0 && stage.size == 2) { "stage rejected a task" }
+    check(stage.now() == 0L) { "stage clock did not start at 0" }
+    stage.tick()
+    check(beats.isEmpty() && stage.now() == 1L) { "stage task fired early: $beats" }
+    stage.tick()
+    check(beats == listOf("beat")) { "stage period wrong: $beats" }
+    stage.tick()
+    check(beats == listOf("beat", "once")) { "stage one-shot wrong: $beats" }
+    check(stage.size == 1) { "stage kept the finished one-shot: ${stage.size}" }
+    check(stage.cancel(beat) && stage.size == 0) { "stage cancel failed" }
+    check(!stage.cancel(beat)) { "cancel of a removed task reported success" }
+    stage.tick()
+    check(beats == listOf("beat", "once")) { "cancelled task fired: $beats" }
+
+    stage.after(1, Runnable { beats += "never" })
+    stage.clear()
+    stage.tick()
+    check(beats == listOf("beat", "once")) { "cleared task fired: $beats" }
+
+    // A throwing callback is dropped and reported once instead of throwing on every period.
+    val stageErrors = mutableListOf<Throwable>()
+    val throwing = GlbScriptStage { stageErrors += it }
+    throwing.every(1, Runnable { throw IllegalStateException("boom") })
+    throwing.tick()
+    throwing.tick()
+    check(stageErrors.size == 1 && throwing.size == 0) { "throwing stage task not dropped: ${stageErrors.size}" }
+
+    for (i in 0 until GlbScriptStage.MAX_TASKS) stage.after(10, Runnable { })
+    check(stage.size == GlbScriptStage.MAX_TASKS) { "stage cap not reached: ${stage.size}" }
+    check(stage.after(10, Runnable { }) == 0) { "stage cap not enforced" }
+    stage.clear()
+
+    // `stage` is bound into the engine before evaluation, and a callback scheduled from `init` fires on that clock.
+    val stageLines = mutableListOf<String>()
+    val stageHost = GlbScriptHost(
+        "stage.js",
+        GlbScriptEngines.create(GlbScriptEngines.JAVASCRIPT) ?: error("Nashorn could not create an engine"),
+        listOf(
+            """
+            function init(event) {
+                print("now " + stage.now());
+                var handle = stage.after(2, function () { print("after " + event.getNpc().getDisplayName()); });
+                stage.every(3, function () { print("beat " + stage.now()); });
+                print("handle " + (handle > 0));
+            }
+            """.trimIndent(),
+        ),
+    ) { stageLines += it }
+    stageHost.fire("init", FakeEvent("Violet"))
+    check(stageLines == listOf("now 0", "handle true")) { "stage binding missing: $stageLines" }
+    repeat(3) { stageHost.tickStage() }
+    check(stageLines == listOf("now 0", "handle true", "after Violet", "beat 3")) {
+        "stage callbacks wrong: $stageLines"
+    }
 
     // The shipped example is the first thing a user copies, so it has to evaluate and run as-is.
     val demoPath = java.nio.file.Paths.get("examples/scripts/stage_demo.js")
@@ -233,7 +294,7 @@ fun main() {
 
     println(
         "scriptSelfTest PASS: engine=" + GlbScriptEngines.JAVASCRIPT +
-            ", events=init/tick/interact/damaged/death/timer, sandbox=no-java",
+            ", events=init/tick/interact/damaged/death/timer, clock=stage, sandbox=no-java",
     )
 }
 

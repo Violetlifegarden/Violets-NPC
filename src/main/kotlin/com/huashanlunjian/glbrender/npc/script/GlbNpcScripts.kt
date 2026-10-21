@@ -22,6 +22,10 @@ import java.util.WeakHashMap
  * Events both lanes receive: `init`, `tick`, `interact`, `damaged`, `death` and `timer`. Timers are per-NPC and
  * runtime-only ([GlbScriptTimers]); every host that runs for the NPC hears the `timer` event.
  *
+ * Each host also owns a [GlbScriptStage] (the script's global `stage`), a timeline clock driven exactly once per
+ * server tick by [serverTick]. That is the clock a staged scene uses: a world script's `tick` fires once per NPC, so
+ * several actors sharing one script would otherwise run their beats several times per tick.
+ *
  * Server-authoritative by construction: the client never runs scripts, so a script cannot desync a scene. A script
  * that throws is latched off by its [GlbScriptHost] (one log line) and the remaining scripts keep running.
  *
@@ -118,6 +122,16 @@ object GlbNpcScripts {
         fireTimers(npc)
     }
 
+    /**
+     * Advances every script's timeline clock by one tick. Called from `ServerTickEvent.Post`, exactly once per server
+     * tick — unlike [tick], which runs per NPC and therefore cannot serve as a scene clock.
+     */
+    fun serverTick() {
+        ensureLoaded()
+        for (host in hosts) host.tickStage()
+        for (entry in npcEntries.values.toList()) entry.host.tickStage()
+    }
+
     fun interact(npc: GlbNpc, player: Player) {
         ensureLoaded()
         val event = GlbScriptInteractEvent(GlbScriptNpc(npc), GlbScriptPlayer(player))
@@ -160,6 +174,8 @@ object GlbNpcScripts {
         npcEntry(npc)?.let {
             it.host.fire("death", event)
             reportError(npc, it)
+            // The NPC's own timeline ends with it; a scheduled callback would otherwise keep acting through a corpse.
+            it.host.stage.clear()
         }
         timers.remove(npc)
     }

@@ -25,6 +25,9 @@
 // isMoving 反映是否还有目的地（已到达或 stopMoving 后为 false）。
 // 定时器只在运行期存在（不存档），脚本被修改/停用、NPC 死亡、/glbrender script reload 时都会清空。
 // 全部动作只在服务端执行（位置/朝向/动作都会同步给客户端）。
+// stage 是这段脚本自己的时间线（每个脚本一份，每服务器 tick 推进一次，不随 NPC 数量重复触发）：
+//   stage.after(ticks, fn) / stage.every(ticks, fn) / stage.cancel(handle) / stage.now() / stage.clear()
+//   20 tick = 1 秒；闭包会捕获调度时的 NPC，天然就是「每个演员各自的走位表」。
 
 var talks = 0;
 
@@ -104,4 +107,13 @@ function interact(event) {
 //     npc.setScale(1.5);                                // 放大 1.5 倍
 //     // npc.clearTint(); npc.clearScale();             // 恢复原样
 //     // npc.setVisible(false);                         // 隐藏模型/影子/名牌（AI 与交互不受影响）
+// }
+
+// 时间线示例：stage 每服务器 tick 推进一次（20 tick = 1 秒），脚本停用/重载时自动清空。
+// function interact(event) {
+//     var npc = event.getNpc();
+//     npc.playClip("Dance", "once");
+//     stage.after(20, function () { npc.setTint(0xFF8000); });
+//     stage.after(40, function () { npc.say("一拍完了"); });
+//     stage.every(20, function () { if (npc.isAlive()) npc.say("……"); });
 // }
