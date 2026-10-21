@@ -70,6 +70,12 @@ class GlbNpc(type: EntityType<out PathfinderMob>, level: Level) : PathfinderMob(
     private val configReady: Boolean
         get() = configOrNull != null
 
+    /**
+     * Action intents (move/follow/hold/look). Scripts write it through the action API and the goals consult it, so
+     * every non-AI takeover has one owner. Runtime-only, server-side.
+     */
+    val behavior = GlbNpcBehavior(this)
+
     init {
         configOrNull = GlbNpcConfig(this)
     }
@@ -142,7 +148,7 @@ class GlbNpc(type: EntityType<out PathfinderMob>, level: Level) : PathfinderMob(
             applyAi()
             return
         }
-        maintainScriptControl()
+        behavior.tick()
         refreshWaterMalus()
         tickRegen()
         tickLines()
@@ -216,103 +222,6 @@ class GlbNpc(type: EntityType<out PathfinderMob>, level: Level) : PathfinderMob(
 
     /** Ground navigation that can path through closed fence gates as well as wooden doors (see [GlbNpcNavigation]). */
     override fun createNavigation(level: Level): PathNavigation = GlbNpcNavigation(this, level)
-
-    // ---- Script control (script action API) ----
-
-    /**
-     * True while a script owns locomotion (`walkTo`/`stopMoving`). Every AI goal that holds the MOVE flag bows out
-     * until [releaseScriptControl], so a staged path is not overwritten by wander/follow/combat. Server-only.
-     */
-    var scriptedMovement: Boolean = false
-        internal set
-
-    /** The point a script asked for; re-issued if an AI goal cleared the path on the tick control changed hands. */
-    private var scriptTarget: Vec3? = null
-    private var scriptSpeed = 1.0
-    private var scriptRepathCooldown = 0
-
-    /** A point or entity a script keeps the NPC looking at; null means the AI owns the look direction. */
-    private var scriptLookPoint: Vec3? = null
-    private var scriptLookEntity: Entity? = null
-
-    internal fun scriptWalkTo(x: Double, y: Double, z: Double, speed: Double) {
-        if (level().isClientSide) return
-        scriptedMovement = true
-        scriptTarget = Vec3(x, y, z)
-        scriptSpeed = speed
-        scriptRepathCooldown = 0
-        navigation.moveTo(x, y, z, speed)
-    }
-
-    internal fun scriptStop() {
-        if (level().isClientSide) return
-        scriptedMovement = true
-        scriptTarget = null
-        navigation.stop()
-    }
-
-    /** Hands locomotion and look back to the AI. */
-    internal fun releaseScriptControl() {
-        scriptedMovement = false
-        scriptTarget = null
-        scriptRepathCooldown = 0
-        scriptLookPoint = null
-        scriptLookEntity = null
-        // Drop the leftover scripted route so the first AI goal can pick its own without a half-finished leg.
-        if (!level().isClientSide) navigation.stop()
-    }
-
-    internal fun scriptLookAt(x: Double, y: Double, z: Double) {
-        if (level().isClientSide) return
-        scriptLookEntity = null
-        scriptLookPoint = Vec3(x, y, z)
-        lookControl.setLookAt(x, y, z)
-    }
-
-    internal fun scriptLookAt(entity: Entity) {
-        if (level().isClientSide) return
-        scriptLookPoint = null
-        scriptLookEntity = entity
-        lookControl.setLookAt(entity, SCRIPT_LOOK_SPEED, SCRIPT_LOOK_SPEED)
-    }
-
-    /**
-     * Called after `super.tick()` so it has the last word each tick: the AI (goal selector + look control) runs inside
-     * `super.tick()`, and a goal that was interrupted by [scriptedMovement] calls `navigation.stop()` in its own
-     * `stop()`. Without re-issuing, a `walkTo` issued once would be erased on the following tick.
-     */
-    private fun maintainScriptControl() {
-        if (scriptedMovement) maintainScriptedPath()
-        maintainScriptedLook()
-    }
-
-    private fun maintainScriptedPath() {
-        if (isDeadOrDying) return
-        val target = scriptTarget ?: return
-        if (scriptRepathCooldown > 0) {
-            scriptRepathCooldown--
-            return
-        }
-        if (distanceToSqr(target) <= SCRIPT_ARRIVE_SQR) {
-            scriptTarget = null
-            return
-        }
-        if (navigation.isInProgress) return
-        navigation.moveTo(target.x, target.y, target.z, scriptSpeed)
-        // Unreachable target: do not recompute a failing path every tick.
-        if (!navigation.isInProgress) scriptRepathCooldown = SCRIPT_REPATH_RETRY
-    }
-
-    private fun maintainScriptedLook() {
-        val entity = scriptLookEntity
-        if (entity != null) {
-            if (entity.isRemoved) scriptLookEntity = null
-            else lookControl.setLookAt(entity, SCRIPT_LOOK_SPEED, SCRIPT_LOOK_SPEED)
-            return
-        }
-        val point = scriptLookPoint ?: return
-        lookControl.setLookAt(point.x, point.y, point.z)
-    }
 
     /** CustomNPC's regen cadence: once per second, either out-of-combat or in-combat regen, never both. */
     private fun tickRegen() {
@@ -477,9 +386,9 @@ class GlbNpc(type: EntityType<out PathfinderMob>, level: Level) : PathfinderMob(
      */
     override fun die(damageSource: DamageSource) {
         if (!level().isClientSide) {
-            // A scene ends with its NPC: drop script-owned locomotion/look so the corpse (or a respawn) does not keep
+            // A scene ends with its NPC: drop claimed locomotion/look so the corpse (or a respawn) does not keep
             // walking to a stale target. The death handler below can take control again if the scene needs it.
-            releaseScriptControl()
+            behavior.release()
             GlbNpcScripts.death(this, damageSource)
             sayLine(GlbNpcAdvanced.LINE_KILLED, damageSource.entity as? LivingEntity)
             dropConfiguredLoot()
@@ -828,13 +737,6 @@ class GlbNpc(type: EntityType<out PathfinderMob>, level: Level) : PathfinderMob(
         private const val DEFAULT_STEP_HEIGHT = 0.6
         /** CNPC's step height while mount control is active. */
         private const val MOUNT_STEP_HEIGHT = 1.1
-
-        /** A scripted walk counts as arrived within 1.5 blocks of the requested point. */
-        private const val SCRIPT_ARRIVE_SQR = 1.5 * 1.5
-        /** Ticks between attempts when a scripted target has no path (no pathfinding every tick). */
-        private const val SCRIPT_REPATH_RETRY = 20
-        /** Degrees per tick the look control may turn toward a scripted target. */
-        private const val SCRIPT_LOOK_SPEED = 30f
 
         /** Ambient line rolls (CNPC: 1/1800 per tick, 100-tick cooldown; NPC-greeting roll is our own slower cadence). */
         private const val WORLD_LINE_CHANCE = 1800

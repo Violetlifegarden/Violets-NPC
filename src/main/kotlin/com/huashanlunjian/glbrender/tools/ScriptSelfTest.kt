@@ -155,8 +155,9 @@ fun main() {
         "per-NPC example sendMessage missing: ${examplePlayer.messages}"
     }
 
-    // Action API: every layer-1 method is reachable from JS with its documented argument shapes. In particular
-    // walkTo has to accept both 3 (default speed) and 4 arguments, which is why it carries @JvmOverloads.
+    // Action API: every behavior-vocabulary method is reachable from JS with its documented argument shapes. In
+    // particular the optional speed has to work both ways — walkTo takes 3 or 4 arguments, followPlayer 2 or 3 —
+    // which is why they carry @JvmOverloads.
     val actionNpc = FakeNpc("Violet")
     val actions = GlbScriptHost(
         "actions.js",
@@ -175,6 +176,9 @@ fun main() {
                 npc.playClip("Wave");
                 npc.clearClip();
                 npc.teleport(4, 70, 4);
+                npc.followPlayer(player);
+                npc.followPlayer(player, 1.2);
+                if (npc.isMoving()) npc.say("move ok");
                 npc.releaseMovement();
                 if (npc.getHealth() + npc.getMaxHealth() == 37.5) npc.say("hp ok");
                 npc.startTimer("intro", 40);
@@ -197,13 +201,15 @@ fun main() {
             "playClip(Wave)",
             "clearClip()",
             "teleport(4.0,70.0,4.0)",
+            "followPlayer(Steve,1.0)",
+            "followPlayer(Steve,1.2)",
             "releaseMovement()",
             "startTimer(intro,40,false)",
             "startTimer(beat,20,true)",
             "stopTimer(beat)",
         ),
     ) { "action API dispatch wrong: ${actionNpc.actions}" }
-    check(actionNpc.said == listOf("hp ok")) { "health getters wrong: ${actionNpc.said}" }
+    check(actionNpc.said == listOf("move ok", "hp ok")) { "health/movement getters wrong: ${actionNpc.said}" }
 
     println(
         "scriptSelfTest PASS: engine=" + GlbScriptEngines.JAVASCRIPT +
@@ -274,6 +280,13 @@ class FakeNpc(private val name: String) {
     fun teleport(x: Double, y: Double, z: Double) {
         actions += "teleport($x,$y,$z)"
     }
+
+    @JvmOverloads
+    fun followPlayer(player: FakePlayer, speed: Double = 1.0) {
+        actions += "followPlayer(${player.getName()},$speed)"
+    }
+
+    fun isMoving(): Boolean = true
 
     @JvmOverloads
     fun startTimer(id: String, ticks: Int, repeat: Boolean = false) {

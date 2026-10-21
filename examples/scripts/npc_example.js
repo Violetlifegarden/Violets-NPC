@@ -8,9 +8,9 @@
 //   death(event)    死亡时（此时还能说话/动作；死亡会清掉本 NPC 的定时器）
 //   timer(event)    定时器到点时（id 见 event.getId()）
 // event.getNpc()    -> getUuid / getDisplayName / isAlive / getHealth / getMaxHealth / getX / getY / getZ / say(text)
-//                      动作：walkTo(x,y,z[,speed]) / walkToPlayer(player[,speed]) / stopMoving
-//                            releaseMovement / lookAt(x,y,z) / lookAtPlayer(player) / teleport(x,y,z)
-//                            playClip(name) / clearClip
+//                      动作：walkTo(x,y,z[,speed]) / walkToPlayer(player[,speed]) / followPlayer(player[,speed])
+//                            stopMoving / releaseMovement / isMoving / lookAt(x,y,z) / lookAtPlayer(player)
+//                            teleport(x,y,z) / playClip(name) / clearClip
 //                      定时器：startTimer(id,ticks[,repeat]) / stopTimer(id) / isTimerRunning(id)
 // event.getPlayer() -> 仅 interact 事件：getUuid / getName / getHealth / getX / getY / getZ / sendMessage(text)
 // damaged/death 事件：getSource()（伤害类型，如 mob_attack/fall）/ getAmount() / getAttackerName() / getAttacker()
@@ -18,6 +18,8 @@
 //
 // 移动类动作由脚本接管：AI 的漫游/跟随/战斗会暂停，直到 releaseMovement()。
 // walkTo 每条路线只需调用一次，走到后自动停下；坐标不可达时每 20 tick 重试一次。
+// followPlayer 会持续跟着玩家（约 3 格内停下），玩家离开/死亡后原地待命，直到换动作或 releaseMovement。
+// isMoving 反映是否还有目的地（已到达或 stopMoving 后为 false）。
 // 定时器只在运行期存在（不存档），脚本被修改/停用、NPC 死亡、/glbrender script reload 时都会清空。
 // 全部动作只在服务端执行（位置/朝向/动作都会同步给客户端）。
 

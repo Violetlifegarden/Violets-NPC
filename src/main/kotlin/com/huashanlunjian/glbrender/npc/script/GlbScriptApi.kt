@@ -7,10 +7,12 @@ import net.minecraft.world.damagesource.DamageSource
 import net.minecraft.world.entity.player.Player
 
 /**
- * The read-only view of an NPC that scripts receive. Everything is a method (not a Kotlin property) so scripts call it
- * the same way they would call any Java object: `event.getNpc().getDisplayName()`.
+ * The view of an NPC that scripts receive. Everything is a method (not a Kotlin property) so scripts call it the same
+ * way they would call any Java object: `event.getNpc().getDisplayName()`.
  *
- * Deliberately narrow: the behaviour/render seams should own any mutation, so scripts never get direct field access.
+ * Deliberately narrow: reads are getters, and every mutation is one of the action verbs below, which write into the
+ * behavior seam ([com.huashanlunjian.glbrender.npc.GlbNpcBehavior]) or the script timer table. Scripts never get
+ * direct field access, so the AI goals and the scripts obey the same ownership rules.
  */
 class GlbScriptNpc(private val npc: GlbNpc) {
     fun getUuid(): String = npc.uuid.toString()
@@ -42,15 +44,15 @@ class GlbScriptNpc(private val npc: GlbNpc) {
         }
     }
 
-    // ---- Actions (layer 1: locomotion, look, teleport, clip override) ----
-    // All server-side. Movement and look stay script-owned until `releaseMovement()`, so a staged scene is not
-    // interrupted by wander/follow/combat; `walkTo` only needs to be called once per leg.
+    // ---- Actions (the behavior vocabulary: locomotion, follow, look, teleport, clip override) ----
+    // All server-side. Each action writes an intent into the NPC's GlbNpcBehavior; a movement/look claim pauses the
+    // AI's wander/follow/combat until `releaseMovement()`, so a staged scene is not interrupted. `walkTo` only needs
+    // one call per leg; `followPlayer` keeps tracking until released or the player leaves.
 
-    /** Walks to the point at [speed] (vanilla path speed, 1.0 ≈ walk). AI movement goals pause until `releaseMovement()`. */
+    /** Walks to the point at [speed] (vanilla path speed, 1.0 ≈ walk), then stands there. AI movement pauses. */
     @JvmOverloads
     fun walkTo(x: Double, y: Double, z: Double, speed: Double = 1.0) {
-        if (!isFinite(x, y, z) || npc.level().isClientSide) return
-        npc.scriptWalkTo(x, y, z, speed.coerceIn(MIN_MOVE_SPEED, MAX_MOVE_SPEED))
+        npc.behavior.moveTo(x, y, z, speed)
     }
 
     /** Walks to wherever [player] stands right now — the common scene case without plumbing coordinates by hand. */
@@ -60,31 +62,42 @@ class GlbScriptNpc(private val npc: GlbNpc) {
         walkTo(target.x, target.y, target.z, speed)
     }
 
+    /**
+     * Keeps closing in on [player], standing once within a few blocks, until another movement action or
+     * `releaseMovement()`. Unlike [walkToPlayer] it follows a moving target instead of one snapshot position.
+     */
+    @JvmOverloads
+    fun followPlayer(player: GlbScriptPlayer, speed: Double = 1.0) {
+        npc.behavior.follow(player.entity, speed)
+    }
+
     /** Stops the current path and holds position; the NPC stays script-owned until `releaseMovement()`. */
     fun stopMoving() {
-        if (!npc.level().isClientSide) npc.scriptStop()
+        npc.behavior.hold()
     }
 
     /** Hands locomotion and look back to the NPC's AI (wander/follow/combat resume). */
     fun releaseMovement() {
-        npc.releaseScriptControl()
+        npc.behavior.release()
     }
+
+    /** True while the NPC still has a destination to walk/follow to; holding or an arrived leg reads false. */
+    fun isMoving(): Boolean = npc.behavior.isMoving
 
     /** Keeps the head turned toward the point until another look action or `releaseMovement()`. */
     fun lookAt(x: Double, y: Double, z: Double) {
-        if (!isFinite(x, y, z) || npc.level().isClientSide) return
-        npc.scriptLookAt(x, y, z)
+        npc.behavior.lookAt(x, y, z)
     }
 
     /** Keeps the head turned toward [player] until another look action or `releaseMovement()`. */
     fun lookAtPlayer(player: GlbScriptPlayer) {
-        if (!npc.level().isClientSide) npc.scriptLookAt(player.entity)
+        npc.behavior.lookAt(player.entity)
     }
 
-    /** Moves the NPC immediately (server-side teleport, synced to clients). */
+    /** Moves the NPC immediately (server-side teleport, synced to clients) and drops any path it was walking. */
     fun teleport(x: Double, y: Double, z: Double) {
         if (!isFinite(x, y, z) || npc.level().isClientSide) return
-        npc.navigation.stop()
+        npc.behavior.hold()
         npc.teleportTo(x, y, z)
     }
 
@@ -124,9 +137,6 @@ class GlbScriptNpc(private val npc: GlbNpc) {
 
     private companion object {
         const val SAY_RANGE_SQR = 16.0 * 16.0
-        const val MIN_MOVE_SPEED = 0.05
-        /** Vanilla mobs path at ~1.0; anything above this is a scene shortcut, not a walk. */
-        const val MAX_MOVE_SPEED = 5.0
         const val MAX_TIMER_ID = 64
     }
 }
