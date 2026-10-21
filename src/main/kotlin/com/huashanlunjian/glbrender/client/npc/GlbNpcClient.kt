@@ -11,6 +11,7 @@ import net.neoforged.bus.api.IEventBus
 import net.neoforged.neoforge.client.event.EntityRenderersEvent
 import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent
+import net.neoforged.neoforge.client.event.ViewportEvent
 import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent
 import net.neoforged.neoforge.common.NeoForge
 import java.util.function.Consumer
@@ -38,6 +39,7 @@ object GlbNpcClient {
         }
         GlbNpcClientHooks.applyWorldData = { tag -> GlbNpcWorldCache.apply(tag) }
         GlbNpcClientHooks.applyCamera = { packet -> GlbCameraController.apply(packet) }
+        GlbNpcClientHooks.applyCameraLens = { packet -> GlbCameraController.applyLens(packet) }
         // The console screen filters on the entity id, so a reply that lands after it closed (or for a previously
         // viewed NPC) is dropped instead of leaking another NPC's logs into the open one.
         GlbNpcClientHooks.applyScriptConsole = { packet ->
@@ -71,6 +73,12 @@ object GlbNpcClient {
                     GlbNpcEditorScreen(menu, inv, title)
                 }
             },
+        )
+        // The scripted lens' FOV half: this event is where the frame's field of view is decided, once per frame.
+        NeoForge.EVENT_BUS.addListener(
+            EventPriority.NORMAL,
+            ViewportEvent.ComputeFov::class.java,
+            Consumer { event -> GlbCameraController.applyFov(event.getFOV())?.let { event.setFOV(it) } },
         )
         // Per-frame maintenance around entity drawing. AFTER_SKY is the earliest stage that fires exactly once per
         // level-render frame and precedes entity rendering: rotate the shared renderer's ring-buffer pool (else it

@@ -3,6 +3,7 @@ package com.huashanlunjian.glbrender.npc.script
 import com.huashanlunjian.glbrender.npc.GlbNpc
 import com.huashanlunjian.glbrender.npc.GlbNpcAdvanced
 import com.huashanlunjian.glbrender.npc.GlbNpcConfig
+import com.huashanlunjian.glbrender.npc.net.ScriptCameraLensPacket
 import com.huashanlunjian.glbrender.npc.net.ScriptCameraPacket
 import com.huashanlunjian.glbrender.npc.world.GlbNpcWorldData
 import net.minecraft.locale.Language
@@ -409,8 +410,8 @@ class GlbScriptPlayer(@get:JvmSynthetic internal val entity: Player) {
     }
 
     /**
-     * Glides back to the player's own camera and hands control back. Call it when a scene ends: an unrestored camera
-     * leaves the player watching a fixed point.
+     * Glides back to the player's own camera and hands control back, including the lens (FOV, roll, clipping). Call it
+     * when a scene ends: an unrestored camera leaves the player watching a fixed point.
      */
     @JvmOverloads
     fun cameraReset(ticks: Int = DEFAULT_CAMERA_TICKS) {
@@ -422,7 +423,67 @@ class GlbScriptPlayer(@get:JvmSynthetic internal val entity: Player) {
         )
     }
 
+    /**
+     * Sets this player's field of view (zoom) and holds it; [ticks] is the fade length, 0 snaps. Usable with or
+     * without a shot. Below ~30° reads as a telescope, above ~100° as a wide lens; the range is 10..170.
+     */
+    @JvmOverloads
+    fun cameraFov(fov: Double, ticks: Int = DEFAULT_CAMERA_TICKS) {
+        if (!fov.isFinite()) return
+        sendCameraLens(
+            ScriptCameraLensPacket(
+                fov = fov.coerceIn(
+                    ScriptCameraLensPacket.MIN_FOV.toDouble(),
+                    ScriptCameraLensPacket.MAX_FOV.toDouble(),
+                ).toFloat(),
+                roll = ScriptCameraLensPacket.ROLL_UNCHANGED,
+                obstacle = ScriptCameraLensPacket.OBSTACLE_UNCHANGED,
+                ticks = clampCameraTicks(ticks),
+            ),
+        )
+    }
+
+    /**
+     * Tips the view around its own axis by [degrees] — a Dutch angle, the camera still aims where it did. Negative
+     * tilts the other way; ±180 is the limit. [ticks] fades it in, 0 snaps.
+     */
+    @JvmOverloads
+    fun cameraRoll(degrees: Double, ticks: Int = DEFAULT_CAMERA_TICKS) {
+        if (!degrees.isFinite()) return
+        sendCameraLens(
+            ScriptCameraLensPacket(
+                fov = ScriptCameraLensPacket.FOV_UNCHANGED,
+                roll = degrees.coerceIn(
+                    -ScriptCameraLensPacket.MAX_ROLL.toDouble(),
+                    ScriptCameraLensPacket.MAX_ROLL.toDouble(),
+                ).toFloat(),
+                obstacle = ScriptCameraLensPacket.OBSTACLE_UNCHANGED,
+                ticks = clampCameraTicks(ticks),
+            ),
+        )
+    }
+
+    /**
+     * Turns collision-aware camera placement on or off. While on, a shot's eye stops short of the first block between
+     * the player's eye and the requested position instead of ending up inside/behind a wall.
+     */
+    fun cameraClip(enabled: Boolean) {
+        sendCameraLens(
+            ScriptCameraLensPacket(
+                fov = ScriptCameraLensPacket.FOV_UNCHANGED,
+                roll = ScriptCameraLensPacket.ROLL_UNCHANGED,
+                obstacle = if (enabled) ScriptCameraLensPacket.OBSTACLE_ON else ScriptCameraLensPacket.OBSTACLE_OFF,
+                ticks = 0,
+            ),
+        )
+    }
+
     private fun sendCamera(packet: ScriptCameraPacket) {
+        val player = entity as? ServerPlayer ?: return
+        PacketDistributor.sendToPlayer(player, packet)
+    }
+
+    private fun sendCameraLens(packet: ScriptCameraLensPacket) {
         val player = entity as? ServerPlayer ?: return
         PacketDistributor.sendToPlayer(player, packet)
     }

@@ -24,8 +24,9 @@ public abstract class GlbCameraMixin {
     @Shadow
     protected abstract void setPosition(Vec3 position);
 
+    // The three-arg overload also sets the roll, which Camera.setup itself leaves at zero.
     @Shadow
-    protected abstract void setRotation(float yaw, float pitch);
+    protected abstract void setRotation(float yaw, float pitch, float roll);
 
     @Shadow
     public abstract Vec3 getPosition();
@@ -46,6 +47,6 @@ public abstract class GlbCameraMixin {
             return;
         }
         setPosition(pose.getPosition());
-        setRotation(pose.getYaw(), pose.getPitch());
+        setRotation(pose.getYaw(), pose.getPitch(), pose.getRoll());
     }
 }

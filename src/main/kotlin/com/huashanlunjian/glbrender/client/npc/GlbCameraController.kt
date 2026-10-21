@@ -1,9 +1,13 @@
 package com.huashanlunjian.glbrender.client.npc
 
+import com.huashanlunjian.glbrender.npc.net.ScriptCameraLensPacket
 import com.huashanlunjian.glbrender.npc.net.ScriptCameraPacket
 import com.huashanlunjian.glbrender.npc.script.GlbCameraMath
 import net.minecraft.client.Minecraft
 import net.minecraft.client.multiplayer.ClientLevel
+import net.minecraft.world.entity.player.Player
+import net.minecraft.world.level.ClipContext
+import net.minecraft.world.phys.HitResult
 import net.minecraft.world.phys.Vec3
 
 /**
@@ -14,12 +18,17 @@ import net.minecraft.world.phys.Vec3
  * A shot is stored as an eye point plus a look point. Interpolating points (rather than yaw/pitch) keeps the camera
  * aimed through the whole move, including when the two directions straddle the ±180° yaw seam.
  *
+ * The lens (FOV, roll, obstacle avoidance) is a second, independent layer ([ScriptCameraLensPacket]): it outlives a
+ * shot, so a scene can zoom in on one shot and keep the zoom on the next, and it can be used with no shot at all.
+ *
  * Applied from [com.huashanlunjian.glbrender.mixin.GlbCameraMixin] at the end of `Camera.setup`, because that is the
- * one place per frame where both position and rotation are already final and nothing afterwards overwrites them.
+ * one place per frame where both position and rotation are already final and nothing afterwards overwrites them. The
+ * FOV half is applied from `ViewportEvent.ComputeFov` instead, because that is where the frame's field of view is
+ * decided.
  */
 object GlbCameraController {
     /** The camera pose for this frame: eye position plus the angles derived from the look point. */
-    data class Pose(val position: Vec3, val yaw: Float, val pitch: Float)
+    data class Pose(val position: Vec3, val yaw: Float, val pitch: Float, val roll: Float)
 
     private var active = false
     private var resetting = false
@@ -41,9 +50,33 @@ object GlbCameraController {
     private var lastPosition = Vec3.ZERO
     private var lastLook = Vec3.ZERO
 
+    /** FOV: [fovTarget] NaN means "fade back to whatever vanilla chose this frame". */
+    private var fovActive = false
+    private var fovFrom = 0.0
+    private var fovTarget = Double.NaN
+    private var fovStartNanos = 0L
+    private var fovDurationNanos = 0L
+    private var fovLast = 0.0
+    private var lastVanillaFov = Double.NaN
+
+    /** Roll: degrees around the view axis. Zero when no shot asks for a Dutch angle. */
+    private var rollActive = false
+    private var rollFrom = 0f
+    private var rollTarget = 0f
+    private var rollStartNanos = 0L
+    private var rollDurationNanos = 0L
+    private var rollLast = 0f
+
+    /** Obstacle avoidance: fraction of the eye->desired segment currently usable, snapped in, eased back out. */
+    private var obstacleEnabled = false
+    private var obstacleFraction = 1.0
+    private var obstacleLastNanos = 0L
+
     fun apply(packet: ScriptCameraPacket) {
         val camera = Minecraft.getInstance().gameRenderer.mainCamera
         if (packet.mode == ScriptCameraPacket.MODE_RESET) {
+            // The lens is handed back with the camera, even when no shot is active (a zoom-only scene still used it).
+            resetLens(packet.ticks)
             if (!active) return
             startGlide(lastPosition, lastLook, durationOf(packet.ticks))
             resetting = true
@@ -64,6 +97,8 @@ object GlbCameraController {
         resetting = false
         active = true
         boundLevel = Minecraft.getInstance().level
+        // A new shot re-evaluates clearance from scratch; the raycast below snaps it in on the very first frame.
+        obstacleFraction = 1.0
         if (packet.mode == ScriptCameraPacket.MODE_TRACK) {
             // Tracking holds the eye where it is and only glides the aim onto the actor, so it never fights a
             // preceding cameraTo move.
@@ -75,6 +110,60 @@ object GlbCameraController {
             trackId = ScriptCameraPacket.NO_ENTITY
             toLook = Vec3(packet.lookX, packet.lookY, packet.lookZ)
         }
+    }
+
+    /** Applies a lens intent. Fields left at their sentinel keep their current value, so one verb sends one change. */
+    fun applyLens(packet: ScriptCameraLensPacket) {
+        val now = System.nanoTime()
+        val duration = durationOf(packet.ticks)
+        if (packet.fov.isFinite()) {
+            val fov = packet.fov.toDouble().coerceIn(
+                ScriptCameraLensPacket.MIN_FOV.toDouble(),
+                ScriptCameraLensPacket.MAX_FOV.toDouble(),
+            )
+            // Start from what is on screen right now: the lens if it is already zoomed, else vanilla's current FOV.
+            fovFrom = when {
+                fovActive && fovLast.isFinite() -> fovLast
+                lastVanillaFov.isFinite() -> lastVanillaFov
+                else -> fov
+            }
+            fovTarget = fov
+            fovStartNanos = now
+            fovDurationNanos = duration
+            fovActive = true
+            fovLast = fovFrom
+        }
+        if (packet.roll.isFinite()) {
+            rollFrom = rollLast
+            rollTarget = packet.roll.coerceIn(-ScriptCameraLensPacket.MAX_ROLL, ScriptCameraLensPacket.MAX_ROLL)
+            rollStartNanos = now
+            rollDurationNanos = duration
+            rollActive = true
+            rollLast = rollFrom
+        }
+        when (packet.obstacle) {
+            ScriptCameraLensPacket.OBSTACLE_ON -> obstacleEnabled = true
+            ScriptCameraLensPacket.OBSTACLE_OFF -> obstacleEnabled = false
+        }
+    }
+
+    /**
+     * Called once per frame from `ViewportEvent.ComputeFov` with vanilla's field of view. Null means "leave it alone";
+     * otherwise this returns the lens value for the frame.
+     */
+    fun applyFov(vanillaFov: Double): Double? {
+        lastVanillaFov = vanillaFov
+        if (!fovActive) return null
+        val progress = progressOf(fovStartNanos, fovDurationNanos)
+        val target = if (fovTarget.isFinite()) fovTarget else vanillaFov
+        val value = GlbCameraMath.lerp(fovFrom, target, GlbCameraMath.ease(progress))
+        if (!fovTarget.isFinite() && progress >= 1.0) {
+            fovActive = false
+            fovLast = vanillaFov
+            return null
+        }
+        fovLast = value
+        return value
     }
 
     /** Called once per frame with the vanilla pose; null means "leave the camera alone". */
@@ -106,20 +195,27 @@ object GlbCameraController {
             return null
         }
         val eased = GlbCameraMath.ease(progress)
-        val position = fromPosition.lerp(toPosition, eased)
+        var position = fromPosition.lerp(toPosition, eased)
+        // Never let the glide put the camera inside a wall; a reset is exempt (it is heading back to vanilla).
+        if (!resetting) position = avoidObstacles(player, position)
         val look = fromLook.lerp(toLook, eased)
         lastPosition = position
         lastLook = look
         val angles = GlbCameraMath.lookAngles(position.x, position.y, position.z, look.x, look.y, look.z)
-        return Pose(position, angles[0].toFloat(), angles[1].toFloat())
+        return Pose(position, angles[0].toFloat(), angles[1].toFloat(), rollValue())
     }
 
-    /** Drops the shot; the camera returns to vanilla control on the next frame. */
+    /** Drops the shot and the lens; the camera returns to vanilla control on the next frame. */
     fun release() {
         active = false
         resetting = false
         trackId = ScriptCameraPacket.NO_ENTITY
         durationNanos = 0L
+        fovActive = false
+        rollActive = false
+        rollLast = 0f
+        obstacleEnabled = false
+        obstacleFraction = 1.0
     }
 
     private fun startGlide(position: Vec3, look: Vec3, duration: Long) {
@@ -132,9 +228,96 @@ object GlbCameraController {
     }
 
     /** Real time, not game ticks: a shot keeps moving while the game is paused or a screen is open. */
-    private fun progress(): Double {
-        if (durationNanos <= 0L) return 1.0
-        return ((System.nanoTime() - startNanos).toDouble() / durationNanos).coerceIn(0.0, 1.0)
+    private fun progress(): Double = progressOf(startNanos, durationNanos)
+
+    private fun progressOf(start: Long, duration: Long): Double {
+        if (duration <= 0L) return 1.0
+        return ((System.nanoTime() - start).toDouble() / duration).coerceIn(0.0, 1.0)
+    }
+
+    /** Fades FOV back to vanilla, roll back to level, and stops clipping — all over [ticks]. */
+    private fun resetLens(ticks: Int) {
+        val duration = durationOf(ticks)
+        if (fovActive) {
+            fovFrom = fovLast
+            fovTarget = Double.NaN
+            fovStartNanos = System.nanoTime()
+            fovDurationNanos = duration
+            if (duration <= 0L) fovActive = false
+        }
+        if (rollActive) {
+            rollFrom = rollLast
+            rollTarget = 0f
+            rollStartNanos = System.nanoTime()
+            rollDurationNanos = duration
+            if (duration <= 0L) {
+                rollActive = false
+                rollLast = 0f
+            }
+        }
+        obstacleEnabled = false
+    }
+
+    private fun rollValue(): Float {
+        if (!rollActive) return 0f
+        val progress = progressOf(rollStartNanos, rollDurationNanos)
+        val value = rollFrom + (rollTarget - rollFrom) * GlbCameraMath.ease(progress).toFloat()
+        rollLast = value
+        // Reaching zero is the same whether it was asked for or is a reset; either way the lens can let go.
+        if (progress >= 1.0 && rollTarget == 0f) {
+            rollActive = false
+            rollLast = 0f
+            return 0f
+        }
+        return value
+    }
+
+    /**
+     * Shortens the eye->[desired] segment so it stops short of the first block in the way, measured from the player's
+     * own eye (the "camera operator"), not from the previous shot.
+     *
+     * Asymmetric on purpose: clipping snaps inward in the same frame (seeing through a wall is worse than a jump),
+     * while opening up again eases out over ~0.4 s so walking past a corner does not pump the zoom.
+     */
+    private fun avoidObstacles(player: Player, desired: Vec3): Vec3 {
+        val anchor = player.eyePosition
+        val offset = desired.subtract(anchor)
+        val distance = offset.length()
+        val now = System.nanoTime()
+        val deltaSeconds = ((now - obstacleLastNanos).toDouble() / 1_000_000_000.0).coerceIn(0.0, 0.25)
+        obstacleLastNanos = now
+        if (distance < MIN_SEGMENT) {
+            obstacleFraction = 1.0
+            return desired
+        }
+        val allowed = if (obstacleEnabled) clearFraction(player, anchor, offset, distance) else 1.0
+        obstacleFraction = if (allowed < obstacleFraction) {
+            allowed
+        } else {
+            (obstacleFraction + deltaSeconds * OBSTACLE_RECOVERY_PER_SECOND).coerceAtMost(allowed)
+        }
+        return anchor.add(offset.scale(obstacleFraction))
+    }
+
+    /** Fraction of the segment that is clear, from a small cross of probes around its axis (a point probe clips corners). */
+    private fun clearFraction(player: Player, anchor: Vec3, offset: Vec3, distance: Double): Double {
+        val direction = offset.scale(1.0 / distance)
+        val reference = if (kotlin.math.abs(direction.y) > 0.99) Vec3(1.0, 0.0, 0.0) else Vec3(0.0, 1.0, 0.0)
+        val side = direction.cross(reference).normalize()
+        val up = side.cross(direction).normalize()
+        val radius = CAMERA_RADIUS
+        var clear = distance
+        for (probe in arrayOf(Vec3.ZERO, side.scale(radius), side.scale(-radius), up.scale(radius), up.scale(-radius))) {
+            val origin = anchor.add(probe)
+            val hit = player.level().clip(
+                ClipContext(origin, origin.add(offset), ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player),
+            )
+            if (hit.type == HitResult.Type.MISS) continue
+            // Project the hit back onto the axis: the per-probe offset must not count as extra clearance.
+            val along = hit.location.subtract(anchor).dot(direction)
+            clear = clear.coerceAtMost(along - OBSTACLE_MARGIN)
+        }
+        return (clear.coerceAtLeast(MIN_CLEARANCE) / distance).coerceIn(0.0, 1.0)
     }
 
     private fun resolveTrackedEye(packet: ScriptCameraPacket): Vec3? {
@@ -153,4 +336,18 @@ object GlbCameraController {
     }
 
     private const val NANOS_PER_TICK = 50_000_000L
+
+    /** Probe cross radius: a little wider than the near plane, so corners still catch the camera. */
+    private const val CAMERA_RADIUS = 0.3
+
+    /** Stop this far short of the hit so the near plane never pokes through the surface. */
+    private const val OBSTACLE_MARGIN = 0.25
+
+    private const val MIN_CLEARANCE = 0.1
+
+    /** Segments shorter than this are not worth a raycast (and have no stable axis). */
+    private const val MIN_SEGMENT = 0.05
+
+    /** Fraction of full extension regained per second once the path is clear. */
+    private const val OBSTACLE_RECOVERY_PER_SECOND = 2.5
 }

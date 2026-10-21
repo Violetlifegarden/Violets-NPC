@@ -1,5 +1,6 @@
 package com.huashanlunjian.glbrender.npc
 
+import com.huashanlunjian.glbrender.npc.net.ScriptCameraLensPacket
 import com.huashanlunjian.glbrender.npc.net.ScriptCameraPacket
 import com.huashanlunjian.glbrender.npc.net.SyncScriptConsolePacket
 import net.minecraft.nbt.CompoundTag
@@ -34,4 +35,10 @@ object GlbNpcClientHooks {
      * hook, so a shot survives as long as the controller holds it.
      */
     var applyCamera: ((ScriptCameraPacket) -> Unit)? = null
+
+    /**
+     * Hands a lens update ([ScriptCameraLensPacket]) to the client controller: FOV, roll and obstacle avoidance. Split
+     * from [applyCamera] because the lens outlives a shot and each field is optional.
+     */
+    var applyCameraLens: ((ScriptCameraLensPacket) -> Unit)? = null
 }

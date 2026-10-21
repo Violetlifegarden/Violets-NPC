@@ -85,3 +85,59 @@ data class ScriptCameraPacket(
             x.isFinite() && y.isFinite() && z.isFinite() && lookX.isFinite() && lookY.isFinite() && lookZ.isFinite()
     }
 }
+
+/**
+ * Lens state for one player: FOV, roll and obstacle avoidance. Separate from [ScriptCameraPacket] because a lens
+ * setting outlives a shot — a scene zooms in on one shot and keeps the zoom on the next — and because each field is
+ * optional: a verb sends only what it changes, with the sentinels below for "leave as is".
+ *
+ * Roll is a lens property rather than a look target: like a Dutch angle on a real camera, it does not change where the
+ * camera points, only how the view is rolled around the view axis.
+ */
+data class ScriptCameraLensPacket(
+    val fov: Float,
+    val roll: Float,
+    val obstacle: Int,
+    val ticks: Int,
+) : CustomPacketPayload {
+    override fun type(): CustomPacketPayload.Type<out CustomPacketPayload> = TYPE
+
+    companion object {
+        /** NaN = keep the current FOV / roll. Finite floats survive the codec round trip. */
+        const val FOV_UNCHANGED = Float.NaN
+        const val ROLL_UNCHANGED = Float.NaN
+
+        const val OBSTACLE_UNCHANGED = -1
+        const val OBSTACLE_OFF = 0
+        const val OBSTACLE_ON = 1
+
+        /** Below ~10° the view is unusable; above ~170° it inverts. */
+        const val MIN_FOV = 10f
+        const val MAX_FOV = 170f
+        const val MAX_ROLL = 180f
+
+        val TYPE: CustomPacketPayload.Type<ScriptCameraLensPacket> =
+            CustomPacketPayload.Type(ResourceLocation.fromNamespaceAndPath("glbrender", "script_camera_lens"))
+
+        val STREAM_CODEC: StreamCodec<RegistryFriendlyByteBuf, ScriptCameraLensPacket> = StreamCodec.of(
+            { buf, packet ->
+                buf.writeFloat(packet.fov)
+                buf.writeFloat(packet.roll)
+                buf.writeByte(packet.obstacle)
+                buf.writeVarInt(packet.ticks.coerceIn(0, ScriptCameraPacket.MAX_TICKS))
+            },
+            { buf ->
+                val fov = buf.readFloat().let { if (it.isFinite()) it.coerceIn(MIN_FOV, MAX_FOV) else it }
+                val roll = buf.readFloat().let { if (it.isFinite()) it.coerceIn(-MAX_ROLL, MAX_ROLL) else it }
+                val obstacle = buf.readByte().toInt().coerceIn(OBSTACLE_UNCHANGED, OBSTACLE_ON)
+                val ticks = buf.readVarInt().coerceIn(0, ScriptCameraPacket.MAX_TICKS)
+                ScriptCameraLensPacket(fov, roll, obstacle, ticks)
+            },
+        )
+
+        fun handleClient(packet: ScriptCameraLensPacket, context: IPayloadContext) {
+            if (packet.fov.isInfinite() || packet.roll.isInfinite()) return
+            context.enqueueWork { GlbNpcClientHooks.applyCameraLens?.invoke(packet) }
+        }
+    }
+}

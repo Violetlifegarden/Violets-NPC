@@ -25,7 +25,11 @@
 // event.getPlayer() -> 仅 interact 事件：getUuid / getName / getHealth / getHealthFraction / getX / getY / getZ / sendMessage(text)
 //                      镜头（只影响这一位玩家）：cameraTo(x,y,z, lookX,lookY,lookZ[,ticks]) 滑到机位并看向一点
 //                            cameraTrack(actor[,ticks]) 看向会移动的 actor（眼睛位置不动，配 cameraTo 用）
-//                            cameraReset([ticks]) 滑回玩家自己的视角；场景结束一定要调，否则视角会一直钉在机位上
+//                            cameraFov(fov[,ticks]) 变焦（10..170，默认 70 = 原版；可单独用，不需要机位）
+//                            cameraRoll(degrees[,ticks]) 横滚/荷兰角（±180，0 = 水平）
+//                            cameraClip(bool) 防穿墙：机位与眼睛之间挡着方块时自动顶到墙前
+//                            cameraReset([ticks]) 滑回玩家自己的视角，并同时还原焦距/横滚/防穿墙；
+//                            场景结束一定要调，否则视角会一直钉在机位上
 //                            ticks 是滑动时长（20 tick = 1 秒，默认 20，0 = 瞬间切换，最大 200）
 // damaged/death 事件：getSource()（伤害类型，如 mob_attack/fall）/ getAmount() / getAttackerName() / getAttacker()
 // timer 事件：getId()
@@ -98,6 +102,9 @@ function interact(event) {
 //     var scene = stage.scene();
 //     player.cameraTo(npc.getX() + 3, npc.getY() + 2, npc.getZ() + 3,
 //                     npc.getX(), npc.getY() + 1.2, npc.getZ(), 30);  // 1.5 秒滑过去
+//     player.cameraFov(45, 30);                                      // 长焦收紧
+//     player.cameraRoll(-6, 30);                                     // 轻微斜角
+//     player.cameraClip(true);                                       // 机位别穿墙
 //     scene.after(60, function () { npc.walkToPlayer(player); player.cameraTrack(npc, 10); });
 //     scene.after(120, function () { player.cameraReset(20); });      // 收尾：把视角交还玩家
 // }

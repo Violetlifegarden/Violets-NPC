@@ -410,6 +410,10 @@ object GlbRenderNetwork {
                 registrar.playToClient(ScriptCameraPacket.TYPE, ScriptCameraPacket.STREAM_CODEC) { packet, context ->
                     ScriptCameraPacket.handleClient(packet, context)
                 }
+                // Lens settings ride a separate intent so a zoom can outlive (or precede) a shot.
+                registrar.playToClient(ScriptCameraLensPacket.TYPE, ScriptCameraLensPacket.STREAM_CODEC) { packet, context ->
+                    ScriptCameraLensPacket.handleClient(packet, context)
+                }
             },
         )
     }

@@ -482,8 +482,12 @@ fun main() {
     check(!cameraHost.errored) { "camera script failed: ${cameraPlayer.cameraCalls}" }
     repeat(200) { cameraHost.tickStage() }
     check(!cameraHost.errored) { "camera script failed while running: ${cameraPlayer.cameraCalls}" }
-    check(cameraPlayer.cameraCalls.size == 3) { "camera verbs not dispatched once each: ${cameraPlayer.cameraCalls}" }
+    check(cameraPlayer.cameraCalls.size == 7) { "camera verbs not dispatched once each: ${cameraPlayer.cameraCalls}" }
     check(cameraPlayer.cameraCalls[0].startsWith("cameraTo(")) { "camera shot missing: ${cameraPlayer.cameraCalls}" }
+    check("cameraFov(45.0,30)" in cameraPlayer.cameraCalls) { "camera zoom-in missing: ${cameraPlayer.cameraCalls}" }
+    check("cameraRoll(-6.0,30)" in cameraPlayer.cameraCalls) { "camera roll missing: ${cameraPlayer.cameraCalls}" }
+    check("cameraClip(true)" in cameraPlayer.cameraCalls) { "camera clip missing: ${cameraPlayer.cameraCalls}" }
+    check("cameraFov(65.0,20)" in cameraPlayer.cameraCalls) { "camera zoom-out missing: ${cameraPlayer.cameraCalls}" }
     check("cameraTrack(Camera,10)" in cameraPlayer.cameraCalls) { "camera track missing: ${cameraPlayer.cameraCalls}" }
     check(cameraPlayer.cameraCalls.last() == "cameraReset(20)") { "camera not handed back: ${cameraPlayer.cameraCalls}" }
     check(cameraPlayer.messages.last() == "[camera] 视角已交还。") { "camera outro missing: ${cameraPlayer.messages}" }
@@ -719,5 +723,17 @@ class FakePlayer(private val name: String) {
 
     fun cameraReset(ticks: Int) {
         cameraCalls += "cameraReset($ticks)"
+    }
+
+    fun cameraFov(fov: Double, ticks: Int) {
+        cameraCalls += "cameraFov($fov,$ticks)"
+    }
+
+    fun cameraRoll(degrees: Double, ticks: Int) {
+        cameraCalls += "cameraRoll($degrees,$ticks)"
+    }
+
+    fun cameraClip(enabled: Boolean) {
+        cameraCalls += "cameraClip($enabled)"
     }
 }
