@@ -1,6 +1,7 @@
 package com.huashanlunjian.glbrender.npc.script
 
 import com.huashanlunjian.glbrender.npc.GlbNpc
+import net.minecraft.locale.Language
 import net.minecraft.world.entity.player.Player
 
 /**
@@ -12,7 +13,11 @@ import net.minecraft.world.entity.player.Player
 class GlbScriptNpc(private val npc: GlbNpc) {
     fun getUuid(): String = npc.uuid.toString()
 
-    fun getDisplayName(): String = npc.displayName?.string ?: npc.name.string
+    fun getDisplayName(): String {
+        npc.displayName?.let { return it.string }
+        // Unnamed NPC: resolve the type's translation key (the name tag's "GLB NPC") instead of leaking the key.
+        return Language.getInstance().getOrDefault(npc.type.descriptionId)
+    }
 
     fun isAlive(): Boolean = npc.isAlive
 
