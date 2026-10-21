@@ -92,12 +92,16 @@ fun main() {
         listOf(java.nio.file.Files.readString(demoPath)),
     ) { demoLines += it }
     demo.fire("init", FakeEvent("Violet"))
-    demo.fire("interact", FakeInteractEvent(FakeNpc("Violet"), FakePlayer("Steve")))
+    val demoNpc = FakeNpc("Violet")
+    val demoPlayer = FakePlayer("Steve")
+    demo.fire("interact", FakeInteractEvent(demoNpc, demoPlayer))
     repeat(100) { demo.fire("tick", FakeEvent("Violet")) }
     check(!demo.errored) { "example script failed: $demoLines" }
     check(demoLines.contains("init Violet")) { "example init missing: $demoLines" }
     check(demoLines.contains("Steve -> Violet")) { "example interact missing: $demoLines" }
     check(demoLines.any { it.startsWith("Violet at ") && it.endsWith("(100 ticks)") }) { "example tick missing: $demoLines" }
+    check(demoNpc.said.single() == "Violet: 你好，Steve！") { "example say missing: ${demoNpc.said}" }
+    check(demoPlayer.messages.single().startsWith("[demo] interact fired")) { "example sendMessage missing: ${demoPlayer.messages}" }
 
     println("scriptSelfTest PASS: engine=" + GlbScriptEngines.JAVASCRIPT + ", events=init/tick/interact, sandbox=no-java")
 }
@@ -109,6 +113,8 @@ class FakeEvent(private val npc: FakeNpc) {
 }
 
 class FakeNpc(private val name: String) {
+    val said = mutableListOf<String>()
+
     fun getUuid(): String = UUID.nameUUIDFromBytes(name.toByteArray()).toString()
 
     fun getDisplayName(): String = name
@@ -116,6 +122,10 @@ class FakeNpc(private val name: String) {
     fun getX(): Double = 0.0
 
     fun getZ(): Double = 0.0
+
+    fun say(text: String) {
+        said += text
+    }
 }
 
 class FakeInteractEvent(private val npc: FakeNpc, private val player: FakePlayer) {
@@ -125,5 +135,11 @@ class FakeInteractEvent(private val npc: FakeNpc, private val player: FakePlayer
 }
 
 class FakePlayer(private val name: String) {
+    val messages = mutableListOf<String>()
+
     fun getName(): String = name
+
+    fun sendMessage(text: String) {
+        messages += text
+    }
 }

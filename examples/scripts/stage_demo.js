@@ -12,8 +12,9 @@
 //   tick(event)     every server tick, per NPC
 //   interact(event) a player right-clicks the NPC (not while sneaking -- that opens the editor)
 //
-// event.getNpc()    -> getUuid(), getDisplayName(), isAlive(), getX(), getY(), getZ()
-// event.getPlayer() -> interact only: getUuid(), getName()
+// event.getNpc()    -> getUuid(), getDisplayName(), isAlive(), getX(), getY(), getZ(), say(text)
+// event.getPlayer() -> interact only: getUuid(), getName(), sendMessage(text)
+// say() sends chat text to players within 16 blocks; sendMessage() targets one player.
 
 var ticks = {};
 
@@ -32,5 +33,9 @@ function tick(event) {
 }
 
 function interact(event) {
-    print(event.getPlayer().getName() + " -> " + event.getNpc().getDisplayName());
+    var npc = event.getNpc();
+    var player = event.getPlayer();
+    npc.say(npc.getDisplayName() + ": 你好，" + player.getName() + "！");
+    player.sendMessage("[demo] interact fired for " + npc.getUuid());
+    print(player.getName() + " -> " + npc.getDisplayName());
 }

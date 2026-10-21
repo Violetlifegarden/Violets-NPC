@@ -2,6 +2,7 @@ package com.huashanlunjian.glbrender.npc.script
 
 import com.huashanlunjian.glbrender.npc.GlbNpc
 import net.minecraft.locale.Language
+import net.minecraft.network.chat.Component
 import net.minecraft.world.entity.player.Player
 
 /**
@@ -26,6 +27,19 @@ class GlbScriptNpc(private val npc: GlbNpc) {
     fun getY(): Double = npc.y
 
     fun getZ(): Double = npc.z
+
+    /** Sends [text] to players within 16 blocks, the same range the dialog lines use. */
+    fun say(text: String) {
+        if (text.isBlank() || npc.level().isClientSide) return
+        val message = Component.literal(text)
+        for (player in npc.level().players()) {
+            if (player.distanceToSqr(npc) <= SAY_RANGE_SQR) player.displayClientMessage(message, false)
+        }
+    }
+
+    private companion object {
+        const val SAY_RANGE_SQR = 16.0 * 16.0
+    }
 }
 
 /** The player on the other side of an event (currently only [GlbScriptInteractEvent]). */
@@ -33,6 +47,10 @@ class GlbScriptPlayer(private val player: Player) {
     fun getUuid(): String = player.uuid.toString()
 
     fun getName(): String = player.name.string
+
+    fun sendMessage(text: String) {
+        if (text.isNotBlank()) player.displayClientMessage(Component.literal(text), false)
+    }
 }
 
 open class GlbScriptEvent(private val npc: GlbScriptNpc) {
