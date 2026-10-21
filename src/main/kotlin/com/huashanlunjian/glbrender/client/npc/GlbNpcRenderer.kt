@@ -41,6 +41,40 @@ class GlbNpcRenderer(context: EntityRendererProvider.Context) : EntityRenderer<G
         // composites on top; the poseStack is already positioned at the entity by EntityRenderDispatcher.
         super.render(entity, entityYaw, partialTick, poseStack, bufferSource, packedLight)
         drawMarks(entity, poseStack, bufferSource, packedLight)
+        drawBubble(entity, poseStack, bufferSource, packedLight)
+    }
+
+    /**
+     * Draws a scripted speech bubble above the name tag. The plate comes from the font's own background pass (the same
+     * one vanilla name tags use), so no extra texture or geometry format is needed: the text is drawn with a
+     * translucent ARGB backdrop. Its alpha fades out over the last ticks of the effect.
+     */
+    private fun drawBubble(entity: GlbNpc, poseStack: PoseStack, bufferSource: MultiBufferSource, packedLight: Int) {
+        val bubble = GlbNpcEffects.bubble(entity.uuid) ?: return
+        val alpha = (bubble.alpha * 255f).toInt().coerceIn(0, 255)
+        if (alpha <= 0) return
+        val font = getFont()
+        poseStack.pushPose()
+        poseStack.translate(0.0, bubbleHeight(entity).toDouble(), 0.0)
+        poseStack.mulPose(entityRenderDispatcher.cameraOrientation())
+        poseStack.scale(MARK_SCALE, -MARK_SCALE, MARK_SCALE)
+        val matrix = poseStack.last().pose()
+        val textColor = (alpha shl 24) or 0xFFFFFF
+        // The background parameter is ARGB black; three quarters of the text alpha keeps the text readable.
+        val background = (alpha * 3 / 4) shl 24
+        font.drawInBatch(
+            bubble.text,
+            -font.width(bubble.text) / 2f,
+            0f,
+            textColor,
+            false,
+            matrix,
+            bufferSource,
+            Font.DisplayMode.NORMAL,
+            background,
+            packedLight,
+        )
+        poseStack.popPose()
     }
 
     /**
@@ -79,15 +113,19 @@ class GlbNpcRenderer(context: EntityRendererProvider.Context) : EntityRenderer<G
     }
 
     /** World height of the mark row: the scaled model top plus a gap above the name tag. */
-    private fun markHeight(entity: GlbNpc): Float {
-        val descriptor = descriptor(entity)
-        val modelTop = if (descriptor == null) {
-            entity.bbHeight
-        } else {
-            entity.config.effectiveScale(descriptor) *
-                (entity.config.effectiveGroundOffsetY(descriptor) + entity.bbHeight)
-        }
-        return modelTop + MARK_HEIGHT_ABOVE_MODEL
+    private fun markHeight(entity: GlbNpc): Float = modelTopHeight(entity) + MARK_HEIGHT_ABOVE_MODEL
+
+    /** Height of the scaled model's top; the name tag sits at this height plus vanilla's own offset. */
+    private fun modelTopHeight(entity: GlbNpc): Float {
+        val descriptor = descriptor(entity) ?: return entity.bbHeight
+        return entity.config.effectiveScale(descriptor) *
+            (entity.config.effectiveGroundOffsetY(descriptor) + entity.bbHeight)
+    }
+
+    /** Bubble height: above the name tag, and above the mark row when this NPC has marks. */
+    private fun bubbleHeight(entity: GlbNpc): Float {
+        val hasMarks = entity.config.advanced.marks.any { it.type in 1..GlbNpcMark.TYPE_STAR }
+        return modelTopHeight(entity) + if (hasMarks) BUBBLE_ABOVE_MARKS else BUBBLE_ABOVE_MODEL
     }
 
     /**
@@ -167,6 +205,10 @@ class GlbNpcRenderer(context: EntityRendererProvider.Context) : EntityRenderer<G
         private const val MARK_GAP = 4
         /** Gap above the scaled model top, so the row clears the name tag. */
         private const val MARK_HEIGHT_ABOVE_MODEL = 0.85f
+        /** Bubble baseline above the model top, clearing the name tag. */
+        private const val BUBBLE_ABOVE_MODEL = 0.95f
+        /** Bubble baseline when a mark row already occupies the space above the name tag. */
+        private const val BUBBLE_ABOVE_MARKS = 1.35f
         private const val OPAQUE = 0xFF000000.toInt()
 
         /** Vanilla's usual entity shadow radius (LivingEntityRenderer's default). */

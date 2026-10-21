@@ -5,9 +5,15 @@ import com.huashanlunjian.glbrender.npc.GlbNpcAdvanced
 import com.huashanlunjian.glbrender.npc.GlbNpcConfig
 import com.huashanlunjian.glbrender.npc.net.ScriptCameraLensPacket
 import com.huashanlunjian.glbrender.npc.net.ScriptCameraPacket
+import com.huashanlunjian.glbrender.npc.net.ScriptEffectPacket
 import com.huashanlunjian.glbrender.npc.world.GlbNpcWorldData
+import com.mojang.logging.LogUtils
+import net.minecraft.core.particles.ParticleOptions
+import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.locale.Language
 import net.minecraft.network.chat.Component
+import net.minecraft.resources.ResourceLocation
+import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.InteractionHand
 import net.minecraft.world.damagesource.DamageSource
@@ -130,6 +136,95 @@ class GlbScriptNpc(@get:JvmSynthetic internal val npc: GlbNpc) {
 
     private fun clampRange(range: Double): Double =
         if (!range.isFinite()) 0.0 else range.coerceIn(MIN_PERCEPTION_RANGE, MAX_PERCEPTION_RANGE)
+
+    // ---- Stage effects (transient; every tracking player sees them, nothing is saved) ----
+    // The model-side effects are client-local and time-based: a flash that was running when the world closed is simply
+    // gone. Particles are vanilla, spawned server-side, so they need no client code of ours at all.
+
+    /**
+     * Tints the model toward [color] (`0xRRGGBB`) for [ticks], fading back to its normal look. The hit-flash verb:
+     * `npc.flash(0xFF4040)` on damage. It multiplies the configured tint, so it works whatever the model looked like.
+     */
+    @JvmOverloads
+    fun flash(color: Int, ticks: Int = DEFAULT_FLASH_TICKS) {
+        if (npc.level().isClientSide) return
+        sendEffect(
+            ScriptEffectPacket(npc.id, ScriptEffectPacket.KIND_FLASH, color and 0xFFFFFF, "", clampEffectTicks(ticks)),
+        )
+    }
+
+    /** Shows [text] in a speech bubble above this NPC's head for [ticks]; a later bubble replaces it. */
+    @JvmOverloads
+    fun bubble(text: String, ticks: Int = DEFAULT_BUBBLE_TICKS) {
+        if (npc.level().isClientSide) return
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        sendEffect(
+            ScriptEffectPacket(
+                npc.id,
+                ScriptEffectPacket.KIND_BUBBLE,
+                0,
+                trimmed.take(ScriptEffectPacket.MAX_TEXT),
+                clampEffectTicks(ticks),
+            ),
+        )
+    }
+
+    /**
+     * Emits [count] vanilla particles called [name] around this NPC — `"flame"`, `"minecraft:heart"`,
+     * `"minecraft:end_rod"`. [spread] is the box half-size (blocks) the particles fill, [speed] their outward push.
+     * Only parameterless particles work (dust/block/item need a payload); an unknown or unsupported name is reported
+     * in chat and the log once instead of failing silently.
+     */
+    @JvmOverloads
+    fun particles(
+        name: String,
+        count: Int = DEFAULT_PARTICLE_COUNT,
+        spread: Double = DEFAULT_PARTICLE_SPREAD,
+        speed: Double = 0.0,
+    ) {
+        val level = npc.level()
+        if (level.isClientSide) return
+        val trimmed = name.trim().lowercase()
+        if (trimmed.isEmpty()) return
+        val id = ResourceLocation.tryParse(if (trimmed.contains(':')) trimmed else "minecraft:$trimmed")
+        val type = id?.let { BuiltInRegistries.PARTICLE_TYPE.get(it) }
+        if (type == null) {
+            warnParticle(name.trim(), "unknown particle")
+            return
+        }
+        // A bare ParticleType is not itself spawnable: the ones that are (flame, heart, end_rod…) implement
+        // ParticleOptions, while parameterized ones (dust, block, item) need a payload this verb does not take.
+        if (type !is ParticleOptions) {
+            warnParticle(name.trim(), "needs parameters, unsupported")
+            return
+        }
+        val serverLevel = level as? ServerLevel ?: return
+        val radius = if (spread.isFinite()) spread.coerceIn(0.0, MAX_PARTICLE_SPREAD) else DEFAULT_PARTICLE_SPREAD
+        val velocity = if (speed.isFinite()) speed.coerceIn(0.0, MAX_PARTICLE_SPEED) else 0.0
+        serverLevel.sendParticles(
+            type,
+            npc.x, npc.y + npc.bbHeight * 0.5, npc.z,
+            count.coerceIn(1, MAX_PARTICLES), radius, radius, radius, velocity,
+        )
+    }
+
+    private fun sendEffect(packet: ScriptEffectPacket) {
+        PacketDistributor.sendToPlayersTrackingEntity(npc, packet)
+    }
+
+    /** Once per NPC and name: a bad particle id would otherwise do nothing and say nothing, every time it is called. */
+    private fun warnParticle(name: String, reason: String) {
+        val warned = warnedParticles.getOrPut(npc) { HashSet() }
+        if (!warned.add(name.lowercase())) return
+        LOGGER.warn("glbrender: npc {}: particle \"{}\" ignored: {}", npc.uuid.toString().take(8), name, reason)
+        val message = Component.literal("[glbrender] particle \"$name\" ignored: $reason (try minecraft:flame)")
+        for (player in npc.level().players()) {
+            if (player.distanceToSqr(npc) <= SAY_RANGE_SQR) player.displayClientMessage(message, false)
+        }
+    }
+
+    private fun clampEffectTicks(ticks: Int): Int = ticks.coerceIn(1, ScriptEffectPacket.MAX_TICKS)
 
     // ---- Actions (the behavior vocabulary: locomotion, follow, look, teleport, clip override) ----
     // All server-side. Each action writes an intent into the NPC's GlbNpcBehavior; a movement/look claim pauses the
@@ -340,6 +435,14 @@ class GlbScriptNpc(@get:JvmSynthetic internal val npc: GlbNpc) {
         const val MIN_PERCEPTION_RANGE = 1.0
         const val MAX_PERCEPTION_RANGE = 64.0
         private const val TICKS_PER_DAY = 24000L
+        private const val DEFAULT_FLASH_TICKS = 8
+        private const val DEFAULT_BUBBLE_TICKS = 60
+        private const val DEFAULT_PARTICLE_COUNT = 8
+        private const val DEFAULT_PARTICLE_SPREAD = 0.5
+        private const val MAX_PARTICLES = 256
+        private const val MAX_PARTICLE_SPREAD = 8.0
+        private const val MAX_PARTICLE_SPEED = 4.0
+        private val warnedParticles = java.util.WeakHashMap<GlbNpc, MutableSet<String>>()
     }
 }
 
@@ -532,3 +635,5 @@ class GlbScriptDeathEvent(npc: GlbScriptNpc, source: DamageSource) : GlbScriptHu
 class GlbScriptTimerEvent(npc: GlbScriptNpc, private val timerId: String) : GlbScriptEvent(npc) {
     fun getId(): String = timerId
 }
+
+private val LOGGER = LogUtils.getLogger()

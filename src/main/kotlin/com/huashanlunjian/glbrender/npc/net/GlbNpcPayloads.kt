@@ -414,6 +414,10 @@ object GlbRenderNetwork {
                 registrar.playToClient(ScriptCameraLensPacket.TYPE, ScriptCameraLensPacket.STREAM_CODEC) { packet, context ->
                     ScriptCameraLensPacket.handleClient(packet, context)
                 }
+                // Transient stage effects (flash, speech bubble): client-local, never synced or saved.
+                registrar.playToClient(ScriptEffectPacket.TYPE, ScriptEffectPacket.STREAM_CODEC) { packet, context ->
+                    ScriptEffectPacket.handleClient(packet, context)
+                }
             },
         )
     }

@@ -40,6 +40,7 @@ object GlbNpcClient {
         GlbNpcClientHooks.applyWorldData = { tag -> GlbNpcWorldCache.apply(tag) }
         GlbNpcClientHooks.applyCamera = { packet -> GlbCameraController.apply(packet) }
         GlbNpcClientHooks.applyCameraLens = { packet -> GlbCameraController.applyLens(packet) }
+        GlbNpcClientHooks.applyEffect = { packet -> GlbNpcEffects.apply(packet) }
         // The console screen filters on the entity id, so a reply that lands after it closed (or for a previously
         // viewed NPC) is dropped instead of leaking another NPC's logs into the open one.
         GlbNpcClientHooks.applyScriptConsole = { packet ->

@@ -174,7 +174,9 @@ object GlbNpcModels {
             // now flashes red exactly like a vanilla mob. (Fire and in-wall shading are separate vanilla layers /
             // lightmap effects, not overlay rows.)
             val overlay = OverlayTexture.pack(0.0f, entity.hurtTime > 0 || entity.deathTime > 0)
-            val tint = rgbaFromArgb(entity.config.tint)
+            // A script flash is a temporary multiply on top of the configured tint, so it works for any model and
+            // fades out without touching the synced config or the save.
+            val tint = rgbaFromArgb(GlbNpcEffects.tint(entity.uuid, entity.config.tint))
             // The shading model is a per-task choice: each primitive was built with all three materials at load time,
             // and TaskMap keys batches by this mode so an instanced pass never mixes them.
             val materialMode = when (entity.config.materialMode) {

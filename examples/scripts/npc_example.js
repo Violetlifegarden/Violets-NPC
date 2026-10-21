@@ -22,6 +22,10 @@
 //                      外观：setVisible(bool) / setTint(0xRRGGBB) / clearTint / setGlow(bool)
 //                            setShading("pbr"|"vanilla"|"unlit") / setScale(n) / clearScale
 //                      定时器：startTimer(id,ticks[,repeat]) / stopTimer(id) / isTimerRunning(id)
+//                      演出特效：flash(0xRRGGBB[,ticks]) 模型闪色后自动褪回（受击闪白/闪红，默认 8 tick）
+//                            bubble(text[,ticks]) 头顶气泡说话（默认 60 tick = 3 秒）
+//                            particles(name[,count,spread,speed]) 原版粒子（"flame" / "minecraft:heart"；
+//                            未知名字会在聊天栏提示一次，不会静默失败）
 // event.getPlayer() -> 仅 interact 事件：getUuid / getName / getHealth / getHealthFraction / getX / getY / getZ / sendMessage(text)
 //                      镜头（只影响这一位玩家）：cameraTo(x,y,z, lookX,lookY,lookZ[,ticks]) 滑到机位并看向一点
 //                            cameraTrack(actor[,ticks]) 看向会移动的 actor（眼睛位置不动，配 cameraTo 用）
@@ -107,6 +111,16 @@ function interact(event) {
 //     player.cameraClip(true);                                       // 机位别穿墙
 //     scene.after(60, function () { npc.walkToPlayer(player); player.cameraTrack(npc, 10); });
 //     scene.after(120, function () { player.cameraReset(20); });      // 收尾：把视角交还玩家
+// }
+
+// 演出特效示例（完整版见 effects_demo.js）：
+// function damaged(event) {
+//     event.getNpc().flash(0xFF4040, 6);                  // 被打时红闪一下
+// }
+// function interact(event) {
+//     var npc = event.getNpc();
+//     npc.bubble("你好。", 60);                            // 头顶气泡 3 秒
+//     npc.particles("minecraft:heart", 8, 0.5);           // 周围撒一圈爱心
 // }
 
 // 只有需要每 tick 的逻辑才定义它（tick 每 1/20 秒调用一次，注意开销）。

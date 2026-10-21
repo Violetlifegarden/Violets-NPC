@@ -2,6 +2,7 @@ package com.huashanlunjian.glbrender.npc
 
 import com.huashanlunjian.glbrender.npc.net.ScriptCameraLensPacket
 import com.huashanlunjian.glbrender.npc.net.ScriptCameraPacket
+import com.huashanlunjian.glbrender.npc.net.ScriptEffectPacket
 import com.huashanlunjian.glbrender.npc.net.SyncScriptConsolePacket
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.network.chat.Component
@@ -41,4 +42,7 @@ object GlbNpcClientHooks {
      * from [applyCamera] because the lens outlives a shot and each field is optional.
      */
     var applyCameraLens: ((ScriptCameraLensPacket) -> Unit)? = null
+
+    /** Stores a transient stage effect ([ScriptEffectPacket]) for the client renderer to draw. */
+    var applyEffect: ((ScriptEffectPacket) -> Unit)? = null
 }

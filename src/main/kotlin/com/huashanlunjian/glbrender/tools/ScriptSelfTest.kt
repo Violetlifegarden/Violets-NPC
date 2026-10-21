@@ -492,6 +492,30 @@ fun main() {
     check(cameraPlayer.cameraCalls.last() == "cameraReset(20)") { "camera not handed back: ${cameraPlayer.cameraCalls}" }
     check(cameraPlayer.messages.last() == "[camera] 视角已交还。") { "camera outro missing: ${cameraPlayer.messages}" }
 
+    // Effects example: flash/bubble are transient client packets and particles are vanilla, so only the script surface
+    // can be exercised here; what they look like needs a live client.
+    val effectsPath = java.nio.file.Paths.get("examples/scripts/effects_demo.js")
+    check(java.nio.file.Files.isRegularFile(effectsPath)) { "effects example missing at ${effectsPath.toAbsolutePath()}" }
+    val effectsNpc = FakeNpc("Effects")
+    val effectsPlayer = FakePlayer("Steve")
+    val effectsHost = GlbScriptHost(
+        "effects_demo.js",
+        GlbScriptEngines.create(GlbScriptEngines.JAVASCRIPT) ?: error("Nashorn could not create an engine"),
+        listOf(java.nio.file.Files.readString(effectsPath)),
+        mapOf(),
+    ) { }
+    effectsHost.fire("interact", FakeInteractEvent(effectsNpc, effectsPlayer))
+    check(!effectsHost.errored) { "effects script failed: ${effectsNpc.actions}" }
+    repeat(120) { effectsHost.tickStage() }
+    check(!effectsHost.errored) { "effects script failed while running: ${effectsNpc.actions}" }
+    check("flash(0xffffff,8)" in effectsNpc.actions) { "flash missing: ${effectsNpc.actions}" }
+    check("bubble(哼，就是你按的我？,60)" in effectsNpc.actions) { "bubble missing: ${effectsNpc.actions}" }
+    check("particles(minecraft:flame,24,0.6,0.05)" in effectsNpc.actions) { "particles missing: ${effectsNpc.actions}" }
+    check("flash(0xff4040,8)" in effectsNpc.actions) { "delayed red flash missing: ${effectsNpc.actions}" }
+    check("particles(minecraft:heart,6,0.4,0.0)" in effectsNpc.actions) {
+        "delayed particles missing: ${effectsNpc.actions}"
+    }
+
     // Camera math: the client turns a look point back into the camera's yaw/pitch every frame, so these angles have to
     // match vanilla's convention (yaw 0 = +Z, yaw 90 = -X, pitch positive = down) or every shot is aimed wrong.
     fun anglesTo(dx: Double, dy: Double, dz: Double) = GlbCameraMath.lookAngles(0.0, 0.0, 0.0, dx, dy, dz)
@@ -579,6 +603,21 @@ class FakeNpc(private val name: String) {
 
     fun say(text: String) {
         said += text
+    }
+
+    @JvmOverloads
+    fun flash(color: Int, ticks: Int = 8) {
+        actions += "flash(0x" + Integer.toHexString(color and 0xFFFFFF) + ",$ticks)"
+    }
+
+    @JvmOverloads
+    fun bubble(text: String, ticks: Int = 60) {
+        actions += "bubble($text,$ticks)"
+    }
+
+    @JvmOverloads
+    fun particles(name: String, count: Int = 8, spread: Double = 0.5, speed: Double = 0.0) {
+        actions += "particles($name,$count,$spread,$speed)"
     }
 
     @JvmOverloads
