@@ -4,6 +4,7 @@ import com.huashanlunjian.glbrender.npc.GlbNpc
 import com.huashanlunjian.glbrender.npc.GlbNpcConfig
 import net.minecraft.locale.Language
 import net.minecraft.network.chat.Component
+import net.minecraft.world.InteractionHand
 import net.minecraft.world.damagesource.DamageSource
 import net.minecraft.world.entity.player.Player
 
@@ -15,7 +16,7 @@ import net.minecraft.world.entity.player.Player
  * behavior seam ([com.huashanlunjian.glbrender.npc.GlbNpcBehavior]) or the script timer table. Scripts never get
  * direct field access, so the AI goals and the scripts obey the same ownership rules.
  */
-class GlbScriptNpc(private val npc: GlbNpc) {
+class GlbScriptNpc(@get:JvmSynthetic internal val npc: GlbNpc) {
     fun getUuid(): String = npc.uuid.toString()
 
     fun getDisplayName(): String {
@@ -84,6 +85,27 @@ class GlbScriptNpc(private val npc: GlbNpc) {
 
     /** True while the NPC still has a destination to walk/follow to; holding or an arrived leg reads false. */
     fun isMoving(): Boolean = npc.behavior.isMoving
+
+    /**
+     * Strikes [target] once with this NPC's melee strength (`Stats - Melee`, the ATTACK_DAMAGE attribute) when it is
+     * within [range] blocks (default 3). Returns true when the hit landed.
+     *
+     * This is the same vanilla path the AI's melee goals use, so armor, resistances, hurt feedback and the target's
+     * `damaged` event all apply, and faction teammates refuse to hit each other. There is no cooldown: the script owns
+     * the rhythm, so a staged duel can trade blows on its beats. Out of reach (or a dead target) returns false and
+     * changes nothing — walk closer first, e.g. with [walkTo].
+     */
+    @JvmOverloads
+    fun attack(target: GlbScriptNpc, range: Double = DEFAULT_ATTACK_RANGE): Boolean {
+        if (npc.level().isClientSide) return false
+        val other = target.npc
+        if (other === npc || !other.isAlive || !npc.isAlive) return false
+        if (other.level() !== npc.level() || !range.isFinite()) return false
+        val reach = range.coerceIn(MIN_ATTACK_RANGE, MAX_ATTACK_RANGE)
+        if (npc.distanceToSqr(other) > reach * reach) return false
+        npc.swing(InteractionHand.MAIN_HAND)
+        return npc.doHurtTarget(other)
+    }
 
     /** Keeps the head turned toward the point until another look action or `releaseMovement()`. */
     fun lookAt(x: Double, y: Double, z: Double) {
@@ -226,6 +248,9 @@ class GlbScriptNpc(private val npc: GlbNpc) {
         const val SAY_RANGE_SQR = 16.0 * 16.0
         const val MAX_TIMER_ID = 64
         const val OPAQUE_ALPHA = 0xFF000000.toInt()
+        const val DEFAULT_ATTACK_RANGE = 3.0
+        const val MIN_ATTACK_RANGE = 0.5
+        const val MAX_ATTACK_RANGE = 6.0
     }
 }
 

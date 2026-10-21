@@ -335,6 +335,8 @@ fun main() {
                 npc.teleport(4, 70, 4);
                 npc.followPlayer(player);
                 npc.followPlayer(player, 1.2);
+                npc.attack(npc);
+                npc.attack(npc, 4.5);
                 if (npc.isMoving()) npc.say("move ok");
                 npc.releaseMovement();
                 if (npc.getHealth() + npc.getMaxHealth() == 37.5) npc.say("hp ok");
@@ -370,6 +372,8 @@ fun main() {
             "teleport(4.0,70.0,4.0)",
             "followPlayer(Steve,1.0)",
             "followPlayer(Steve,1.2)",
+            "attack(Violet,3.0)",
+            "attack(Violet,4.5)",
             "releaseMovement()",
             "startTimer(intro,40,false)",
             "startTimer(beat,20,true)",
@@ -377,6 +381,39 @@ fun main() {
         ),
     ) { "action API dispatch wrong: ${actionNpc.actions}" }
     check(actionNpc.said == listOf("move ok", "hp ok")) { "health/movement getters wrong: ${actionNpc.said}" }
+
+    // The duel example ships for the exact request that prompted `attack`: two named actors trade blows with dialogue
+    // until one is low, then the winner dances. It has to find its cast, run its rounds, and finish without a leak.
+    val duelPath = java.nio.file.Paths.get("examples/scripts/duel_demo.js")
+    check(java.nio.file.Files.isRegularFile(duelPath)) { "duel example missing at ${duelPath.toAbsolutePath()}" }
+    val duelLines = mutableListOf<String>()
+    val actorA = FakeNpc("114514")
+    val actorB = FakeNpc("1919810")
+    val duelPlayer = FakePlayer("Steve")
+    val duelHost = GlbScriptHost(
+        "duel_demo.js",
+        GlbScriptEngines.create(GlbScriptEngines.JAVASCRIPT) ?: error("Nashorn could not create an engine"),
+        listOf(java.nio.file.Files.readString(duelPath)),
+        mapOf("cast" to FakeCast(listOf(actorA, actorB))),
+    ) { duelLines += it }
+    duelHost.fire("interact", FakeInteractEvent(actorA, duelPlayer))
+    check(!duelHost.errored) { "duel script failed: $duelLines" }
+    repeat(3000) { duelHost.tickStage() }
+    check(!duelHost.errored) { "duel script failed while running: $duelLines" }
+    check(duelPlayer.messages.contains("[duel] 114514 vs 1919810，开始！")) {
+        "duel opening missing: ${duelPlayer.messages}"
+    }
+    check(duelPlayer.messages.any { it.startsWith("[duel] 第 ") && it.contains("回合") }) {
+        "duel rounds missing: ${duelPlayer.messages}"
+    }
+    val dancers = listOf(actorA, actorB).filter { "playClip(dance)" in it.actions }
+    check(dancers.size == 1) { "duel should end with exactly one dancer: ${actorA.actions} / ${actorB.actions}" }
+    check(duelPlayer.messages.any { it.startsWith("[duel] 胜者：") }) { "duel winner line missing: ${duelPlayer.messages}" }
+    check(duelPlayer.messages.last().endsWith("可以再打一场。")) { "duel outro missing: ${duelPlayer.messages}" }
+    check(listOf(actorA, actorB).all { "releaseMovement()" in it.actions }) {
+        "duel did not hand movement back: ${actorA.actions} / ${actorB.actions}"
+    }
+    check("stopMoving()" in actorA.actions) { "duel did not take movement at the start: ${actorA.actions}" }
 
     println(
         "scriptSelfTest PASS: engine=" + GlbScriptEngines.JAVASCRIPT +
@@ -401,15 +438,20 @@ class FakeNpc(private val name: String) {
     val said = mutableListOf<String>()
     val actions = mutableListOf<String>()
 
+    /** Mutable so the duel example's `attack` calls can actually drain health on the target. */
+    var hp: Double = 17.5
+
     fun getUuid(): String = UUID.nameUUIDFromBytes(name.toByteArray()).toString()
 
     fun getDisplayName(): String = name
 
-    fun getHealth(): Float = 17.5f
+    fun getHealth(): Float = hp.toFloat()
 
     fun getMaxHealth(): Float = 20.0f
 
     fun getX(): Double = 0.0
+
+    fun getY(): Double = 64.0
 
     fun getZ(): Double = 0.0
 
@@ -499,6 +541,16 @@ class FakeNpc(private val name: String) {
     fun followPlayer(player: FakePlayer, speed: Double = 1.0) {
         actions += "followPlayer(${player.getName()},$speed)"
     }
+
+    @JvmOverloads
+    fun attack(target: FakeNpc, range: Double = 3.0): Boolean {
+        actions += "attack(${target.getDisplayName()},$range)"
+        if (target === this) return false
+        target.hp -= 4.0
+        return true
+    }
+
+    fun isAlive(): Boolean = hp > 0.0
 
     fun isMoving(): Boolean = true
 

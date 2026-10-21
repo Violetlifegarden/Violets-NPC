@@ -10,6 +10,7 @@
 // event.getNpc()    -> getUuid / getDisplayName / isAlive / getHealth / getMaxHealth / getX / getY / getZ / say(text)
 //                      动作：walkTo(x,y,z[,speed]) / walkToPlayer(player[,speed]) / followPlayer(player[,speed])
 //                            stopMoving / releaseMovement / isMoving / lookAt(x,y,z) / lookAtPlayer(player)
+//                            attack(target[,range])（默认 3 格；原版近战路径，同阵营队友之间打不中）
 //                            teleport(x,y,z) / playClip(name[,mode]) / clearClip
 //                            片段名必须是模型里真实存在的 clip（不区分大小写）；写错会回退到自动状态机，
 //                            并在游戏内/日志提示一次可用清单。看清单：AI 页 Animation 控件循环，或 Display·Model Preview。
@@ -61,6 +62,8 @@ function interact(event) {
 //     var player = event.getPlayer();
 //     npc.playClip("dance");                                 // 强制一个动画片段（arms.glb: attack/dance/idle/walk/run/…）
 //     npc.walkToPlayer(player);                              // 走到玩家那里（默认速度 1.0）
+//     // var other = cast.named("1919810");                  // 按显示名找另一只 NPC（完整双人剧本见 duel_demo.js）
+//     // if (other !== null) npc.attack(other);              // 近战一下：走原版伤害路径（护甲/抗性/受伤事件都生效）
 //     // npc.walkTo(player.getX(), player.getY(), player.getZ(), 1.5); // 或显式坐标 + 速度
 //     // npc.lookAt(npc.getX(), npc.getY() + 1.6, npc.getZ() + 5);
 //     // npc.teleport(0, 70, 0);
