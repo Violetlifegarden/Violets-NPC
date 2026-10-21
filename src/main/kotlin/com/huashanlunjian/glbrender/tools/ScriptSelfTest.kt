@@ -2,6 +2,7 @@ package com.huashanlunjian.glbrender.tools
 
 import com.huashanlunjian.glbrender.npc.script.GlbScriptEngines
 import com.huashanlunjian.glbrender.npc.script.GlbScriptHost
+import com.huashanlunjian.glbrender.npc.script.GlbScriptTimers
 import java.util.UUID
 
 /**
@@ -82,6 +83,34 @@ fun main() {
     evalFailure.fire("tick", FakeEvent("Violet"))
     check(evalFailure.errored) { "syntax error did not latch" }
 
+    // Timer table (layer 2): one-shot delay, repeating period, restart-by-id, stop, and the runaway-script cap.
+    val timers = GlbScriptTimers()
+    check(timers.advance().isEmpty()) { "an empty timer table fired" }
+    check(timers.start("intro", 3, false)) { "one-shot timer rejected" }
+    check(timers.running("intro")) { "one-shot timer not registered" }
+    check(timers.advance().isEmpty() && timers.advance().isEmpty()) { "one-shot timer fired early" }
+    check(timers.advance() == listOf("intro")) { "one-shot timer did not fire on its 3rd tick" }
+    check(!timers.running("intro")) { "one-shot timer was not removed after firing" }
+    check(timers.advance().isEmpty()) { "one-shot timer fired twice" }
+
+    check(timers.start("beat", 2, true)) { "repeating timer rejected" }
+    check(timers.advance().isEmpty()) { "repeating timer fired on its 1st tick" }
+    check(timers.advance() == listOf("beat")) { "repeating timer did not fire on its 2nd tick" }
+    check(timers.running("beat")) { "repeating timer was removed after firing" }
+    timers.start("beat", 2, true)
+    check(timers.running("beat") && timers.advance().isEmpty()) { "restart did not reset the period" }
+    timers.stop("beat")
+    check(!timers.running("beat") && timers.advance().isEmpty()) { "stopped timer still fired" }
+
+    check(!timers.start("", 5, false)) { "blank timer id accepted" }
+    check(!timers.start("zero", 0, false)) { "non-positive delay accepted" }
+    for (i in 0 until GlbScriptTimers.MAX_TIMERS) timers.start("t$i", 10, true)
+    check(timers.size == GlbScriptTimers.MAX_TIMERS) { "timer cap not reached: ${timers.size}" }
+    check(!timers.start("overflow", 10, true)) { "timer cap not enforced" }
+    check(timers.start("t0", 10, true)) { "restart at the cap was rejected" }
+    timers.clear()
+    check(timers.size == 0) { "clear left timers behind" }
+
     // The shipped example is the first thing a user copies, so it has to evaluate and run as-is.
     val demoPath = java.nio.file.Paths.get("examples/scripts/stage_demo.js")
     check(java.nio.file.Files.isRegularFile(demoPath)) { "example script missing at ${demoPath.toAbsolutePath()}" }
@@ -147,6 +176,10 @@ fun main() {
                 npc.clearClip();
                 npc.teleport(4, 70, 4);
                 npc.releaseMovement();
+                if (npc.getHealth() + npc.getMaxHealth() == 37.5) npc.say("hp ok");
+                npc.startTimer("intro", 40);
+                npc.startTimer("beat", 20, true);
+                if (npc.isTimerRunning("beat")) npc.stopTimer("beat");
             }
             """.trimIndent(),
         ),
@@ -165,10 +198,17 @@ fun main() {
             "clearClip()",
             "teleport(4.0,70.0,4.0)",
             "releaseMovement()",
+            "startTimer(intro,40,false)",
+            "startTimer(beat,20,true)",
+            "stopTimer(beat)",
         ),
     ) { "action API dispatch wrong: ${actionNpc.actions}" }
+    check(actionNpc.said == listOf("hp ok")) { "health getters wrong: ${actionNpc.said}" }
 
-    println("scriptSelfTest PASS: engine=" + GlbScriptEngines.JAVASCRIPT + ", events=init/tick/interact, sandbox=no-java")
+    println(
+        "scriptSelfTest PASS: engine=" + GlbScriptEngines.JAVASCRIPT +
+            ", events=init/tick/interact/damaged/death/timer, sandbox=no-java",
+    )
 }
 
 class FakeEvent(private val npc: FakeNpc) {
@@ -184,6 +224,10 @@ class FakeNpc(private val name: String) {
     fun getUuid(): String = UUID.nameUUIDFromBytes(name.toByteArray()).toString()
 
     fun getDisplayName(): String = name
+
+    fun getHealth(): Float = 17.5f
+
+    fun getMaxHealth(): Float = 20.0f
 
     fun getX(): Double = 0.0
 
@@ -230,6 +274,17 @@ class FakeNpc(private val name: String) {
     fun teleport(x: Double, y: Double, z: Double) {
         actions += "teleport($x,$y,$z)"
     }
+
+    @JvmOverloads
+    fun startTimer(id: String, ticks: Int, repeat: Boolean = false) {
+        actions += "startTimer($id,$ticks,$repeat)"
+    }
+
+    fun stopTimer(id: String) {
+        actions += "stopTimer($id)"
+    }
+
+    fun isTimerRunning(id: String): Boolean = id == "beat"
 }
 
 class FakeInteractEvent(private val npc: FakeNpc, private val player: FakePlayer) {

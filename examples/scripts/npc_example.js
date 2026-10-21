@@ -1,14 +1,24 @@
 // 每 NPC 脚本示例：粘贴到某只 NPC 的「Advanced → Script」页并启用。
 // 它只对这只 NPC 运行；config/glbrender/scripts/ 里的世界脚本仍会对所有 NPC 运行。
-// 事件函数只有定义了才会被调用：init(event) 启用后执行一次，tick(event) 每服务器 tick，interact(event) 玩家右键。
-// event.getNpc()    -> getUuid / getDisplayName / isAlive / getX / getY / getZ / say(text)
+// 事件函数只有定义了才会被调用，每个 NPC 各有一份脚本状态：
+//   init(event)     启用后执行一次
+//   tick(event)     每服务器 tick
+//   interact(event) 玩家右键
+//   damaged(event)  受到伤害时（伤害生效前触发，不能取消伤害）
+//   death(event)    死亡时（此时还能说话/动作；死亡会清掉本 NPC 的定时器）
+//   timer(event)    定时器到点时（id 见 event.getId()）
+// event.getNpc()    -> getUuid / getDisplayName / isAlive / getHealth / getMaxHealth / getX / getY / getZ / say(text)
 //                      动作：walkTo(x,y,z[,speed]) / walkToPlayer(player[,speed]) / stopMoving
 //                            releaseMovement / lookAt(x,y,z) / lookAtPlayer(player) / teleport(x,y,z)
 //                            playClip(name) / clearClip
-// event.getPlayer() -> 仅 interact 事件：getUuid / getName / getX / getY / getZ / sendMessage(text)
+//                      定时器：startTimer(id,ticks[,repeat]) / stopTimer(id) / isTimerRunning(id)
+// event.getPlayer() -> 仅 interact 事件：getUuid / getName / getHealth / getX / getY / getZ / sendMessage(text)
+// damaged/death 事件：getSource()（伤害类型，如 mob_attack/fall）/ getAmount() / getAttackerName() / getAttacker()
+// timer 事件：getId()
 //
 // 移动类动作由脚本接管：AI 的漫游/跟随/战斗会暂停，直到 releaseMovement()。
 // walkTo 每条路线只需调用一次，走到后自动停下；坐标不可达时每 20 tick 重试一次。
+// 定时器只在运行期存在（不存档），脚本被修改/停用、NPC 死亡、/glbrender script reload 时都会清空。
 // 全部动作只在服务端执行（位置/朝向/动作都会同步给客户端）。
 
 var talks = 0;
@@ -44,3 +54,28 @@ function interact(event) {
 //     var npc = event.getNpc();
 //     if (npc.getX() > 100) npc.say("我走远了。");
 // }
+
+// 受伤 / 死亡示例：伤害不能取消，但可以说话、换动作、逃跑（先 releaseMovement 再让 AI 接手）。
+// function damaged(event) {
+//     var npc = event.getNpc();
+//     if (event.getAttackerName() === null) return;          // 摔落/火焰等环境伤害没有攻击者
+//     npc.say("好痛！(" + event.getAmount() + " / " + npc.getHealth() + ")");
+//     npc.playClip("Hit");
+// }
+//
+// function death(event) {
+//     event.getNpc().say("再见了……（" + event.getSource() + "）");
+// }
+
+// 定时器示例：定时器按 NPC 独立计时，20 tick = 1 秒。
+// function timer(event) {
+//     var npc = event.getNpc();
+//     if (event.getId() === "beat") npc.say("第 " + (++beats) + " 拍");
+// }
+//
+// var beats = 0;
+// function init(event) {
+//     event.getNpc().startTimer("intro", 40);        // 一次：40 tick 后触发 timer("intro")
+//     event.getNpc().startTimer("beat", 20, true);   // 重复：每 20 tick 触发一次 timer("beat")
+// }
+// 停止：event.getNpc().stopTimer("beat");  查询：event.getNpc().isTimerRunning("beat")

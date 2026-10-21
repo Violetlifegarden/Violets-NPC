@@ -477,6 +477,10 @@ class GlbNpc(type: EntityType<out PathfinderMob>, level: Level) : PathfinderMob(
      */
     override fun die(damageSource: DamageSource) {
         if (!level().isClientSide) {
+            // A scene ends with its NPC: drop script-owned locomotion/look so the corpse (or a respawn) does not keep
+            // walking to a stale target. The death handler below can take control again if the scene needs it.
+            releaseScriptControl()
+            GlbNpcScripts.death(this, damageSource)
             sayLine(GlbNpcAdvanced.LINE_KILLED, damageSource.entity as? LivingEntity)
             dropConfiguredLoot()
             if (config.stats.hideKilledBody) {
@@ -542,6 +546,10 @@ class GlbNpc(type: EntityType<out PathfinderMob>, level: Level) : PathfinderMob(
             amount * config.stats.resistanceMultiplier(source)
         } else {
             amount
+        }
+        // Script `damaged` runs before the hit lands, so the NPC is still alive inside the handler and can react.
+        if (scaled > 0f && !level().isClientSide && !isInvulnerableTo(source)) {
+            GlbNpcScripts.damaged(this, source, scaled)
         }
         val hurt = super.hurt(source, scaled)
         if (hurt && !level().isClientSide) defendFaction(source.entity)

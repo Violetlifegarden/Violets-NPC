@@ -3,6 +3,7 @@ package com.huashanlunjian.glbrender.npc.script
 import com.huashanlunjian.glbrender.npc.GlbNpc
 import net.minecraft.locale.Language
 import net.minecraft.network.chat.Component
+import net.minecraft.world.damagesource.DamageSource
 import net.minecraft.world.entity.player.Player
 
 /**
@@ -21,6 +22,10 @@ class GlbScriptNpc(private val npc: GlbNpc) {
     }
 
     fun isAlive(): Boolean = npc.isAlive
+
+    fun getHealth(): Float = npc.health
+
+    fun getMaxHealth(): Float = npc.maxHealth
 
     fun getX(): Double = npc.x
 
@@ -95,6 +100,26 @@ class GlbScriptNpc(private val npc: GlbNpc) {
         npc.config.clip = ""
     }
 
+    // ---- Timers (layer 2) ----
+    // Per-NPC and runtime-only; they stop when the NPC dies, when its script is edited or disabled, or when the world
+    // scripts reload. Starting an id that is already running restarts it, so a one-shot leg can be repeated by id.
+
+    /** Fires the `timer` event after [ticks] ticks; with [repeat] it keeps firing every [ticks] ticks until stopped. */
+    @JvmOverloads
+    fun startTimer(id: String, ticks: Int, repeat: Boolean = false) {
+        if (npc.level().isClientSide) return
+        val key = id.trim()
+        if (key.isEmpty()) return
+        GlbNpcScripts.startTimer(npc, key.take(MAX_TIMER_ID), ticks, repeat)
+    }
+
+    /** Cancels [id]; safe to call for an id that is not running. */
+    fun stopTimer(id: String) {
+        GlbNpcScripts.stopTimer(npc, id.trim())
+    }
+
+    fun isTimerRunning(id: String): Boolean = GlbNpcScripts.hasTimer(npc, id.trim())
+
     private fun isFinite(x: Double, y: Double, z: Double): Boolean = x.isFinite() && y.isFinite() && z.isFinite()
 
     private companion object {
@@ -102,6 +127,7 @@ class GlbScriptNpc(private val npc: GlbNpc) {
         const val MIN_MOVE_SPEED = 0.05
         /** Vanilla mobs path at ~1.0; anything above this is a scene shortcut, not a walk. */
         const val MAX_MOVE_SPEED = 5.0
+        const val MAX_TIMER_ID = 64
     }
 }
 
@@ -117,6 +143,8 @@ class GlbScriptPlayer(@get:JvmSynthetic internal val entity: Player) {
 
     fun getZ(): Double = entity.z
 
+    fun getHealth(): Float = entity.health
+
     fun sendMessage(text: String) {
         if (text.isNotBlank()) entity.displayClientMessage(Component.literal(text), false)
     }
@@ -128,4 +156,32 @@ open class GlbScriptEvent(private val npc: GlbScriptNpc) {
 
 class GlbScriptInteractEvent(npc: GlbScriptNpc, private val player: GlbScriptPlayer) : GlbScriptEvent(npc) {
     fun getPlayer(): GlbScriptPlayer = player
+}
+
+/**
+ * Shared surface of the damage-driven events (`damaged` and `death`). Damage is not cancellable: these events run
+ * before the hit is applied, so a script can react but cannot veto it.
+ */
+open class GlbScriptHurtEvent(npc: GlbScriptNpc, private val source: DamageSource) : GlbScriptEvent(npc) {
+    /** Damage type id, e.g. `mob_attack`, `fall`, `lava`. */
+    fun getSource(): String = source.msgId
+
+    /** Name of the entity credited for the damage, or null for environmental damage. */
+    fun getAttackerName(): String? = source.entity?.name?.string
+
+    /** The attacking player when a player dealt the damage; otherwise null. */
+    fun getAttacker(): GlbScriptPlayer? = (source.entity as? Player)?.let { GlbScriptPlayer(it) }
+}
+
+class GlbScriptDamagedEvent(npc: GlbScriptNpc, source: DamageSource, private val amount: Float) :
+    GlbScriptHurtEvent(npc, source) {
+    /** Requested damage before armor/absorption; the NPC's resistance multiplier is already applied. */
+    fun getAmount(): Float = amount
+}
+
+class GlbScriptDeathEvent(npc: GlbScriptNpc, source: DamageSource) : GlbScriptHurtEvent(npc, source)
+
+/** Fired once per elapsed timer; [getId] is the id passed to `startTimer`. */
+class GlbScriptTimerEvent(npc: GlbScriptNpc, private val timerId: String) : GlbScriptEvent(npc) {
+    fun getId(): String = timerId
 }

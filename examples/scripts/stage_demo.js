@@ -11,9 +11,15 @@
 //   init(event)     once per NPC after the scripts load
 //   tick(event)     every server tick, per NPC
 //   interact(event) a player right-clicks the NPC (not while sneaking -- that opens the editor)
+//   damaged(event)  the NPC takes damage (fired before the hit lands; cannot cancel it)
+//   death(event)    the NPC dies (fires before vanilla death handling)
+//   timer(event)    a timer started with npc.startTimer(id, ticks[, repeat]) elapsed
 //
-// event.getNpc()    -> getUuid(), getDisplayName(), isAlive(), getX(), getY(), getZ(), say(text)
-// event.getPlayer() -> interact only: getUuid(), getName(), sendMessage(text)
+// event.getNpc()    -> getUuid(), getDisplayName(), isAlive(), getHealth(), getMaxHealth(), getX(), getY(), getZ(),
+//                      say(text), startTimer(id, ticks[, repeat]), stopTimer(id), isTimerRunning(id)
+// event.getPlayer() -> interact only: getUuid(), getName(), getHealth(), getX(), getY(), getZ(), sendMessage(text)
+// damaged/death     -> getSource(), getAmount(), getAttackerName(), getAttacker()
+// timer             -> getId()
 // say() sends chat text to players within 16 blocks; sendMessage() targets one player.
 
 var ticks = {};
@@ -38,4 +44,8 @@ function interact(event) {
     npc.say(npc.getDisplayName() + ": 你好，" + player.getName() + "！");
     player.sendMessage("[demo] interact fired for " + npc.getUuid());
     print(player.getName() + " -> " + npc.getDisplayName());
+}
+
+function damaged(event) {
+    print(event.getNpc().getDisplayName() + " took " + event.getAmount() + " (" + event.getSource() + ")");
 }
