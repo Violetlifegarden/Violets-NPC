@@ -139,6 +139,21 @@ tasks.register('offscreenRender', JavaExec) {
     }
 }
 
+tasks.register('glbEditor', JavaExec) {
+    group = 'verification'
+    description = 'Standalone GLB animation editor; -Pstrip writes a contact sheet instead of opening a window.'
+    mainClass = 'com.huashanlunjian.glbrender.tools.editor.GlbEditorMainKt'
+    // The viewport is an offscreen FBO read back into a BufferedImage, so this needs exactly what
+    // offscreenRender needs: the ported renderer plus Minecraft's LWJGL natives.
+    classpath = sourceSets.main.output + configurations.compileClasspath + configurations.runtimeClasspath
+    def props = gradle.startParameter.projectProperties
+    args '--glb=' + (props['glb'] ?: 'run/models/arms.glb')
+    if (props['clip']) args '--clip=' + props['clip']
+    if (props['strip']) args '--strip=' + props['strip']
+    if (props['frames']) args '--frames=' + props['frames']
+    if (props['size']) args '--size=' + props['size']
+}
+
 tasks.register('scriptSelfTest', JavaExec) {
     group = 'verification'
     description = 'Checks the NPC script host (engine, event dispatch, sandbox) with no Minecraft.'
