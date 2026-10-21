@@ -164,6 +164,30 @@ object GlbNpcScripts {
         timers.remove(npc)
     }
 
+    /**
+     * Read-only view for the editor's script console. Deliberately never creates an [NpcEntry]: opening the console on
+     * a scripted NPC that has not ticked yet must not evaluate its script as a side effect. Output is capped here so a
+     * full fleet of world scripts cannot make the snapshot (and its packet) arbitrarily large.
+     */
+    fun snapshot(npc: GlbNpc): GlbScriptConsoleSnapshot {
+        val config = npc.config
+        val entry = npcEntries[npc]
+        val world = hosts.take(GlbScriptConsoleSnapshot.MAX_WORLD_SECTIONS).map { host ->
+            GlbScriptConsoleSection(
+                host.name,
+                host.errored,
+                host.console().takeLast(GlbScriptConsoleSnapshot.MAX_SECTION_LINES),
+            )
+        }
+        return GlbScriptConsoleSnapshot(
+            enabled = config.scriptEnabled && config.scriptSource.isNotBlank(),
+            errored = entry?.host?.errored == true,
+            ownName = entry?.name ?: nameOf(npc),
+            ownLines = (entry?.host?.console() ?: emptyList()).takeLast(GlbScriptConsoleSnapshot.MAX_OWN_LINES),
+            world = world,
+        )
+    }
+
     // ---- Script timers ----
 
     fun startTimer(npc: GlbNpc, id: String, ticks: Int, repeat: Boolean) {
@@ -222,9 +246,7 @@ object GlbNpcScripts {
             return null
         }
         val engine = GlbScriptEngines.create(GlbScriptEngines.JAVASCRIPT) ?: return null
-        // displayName never falls back to null (it resolves to the type's translation key), so use the custom name and
-        // otherwise the uuid: every unnamed NPC would otherwise log under the same "entity.glbrender.glb_npc" tag.
-        val name = npc.customName?.string?.takeIf { it.isNotBlank() } ?: npc.uuid.toString().take(8)
+        val name = nameOf(npc)
         LOGGER.info("glbrender: npc {} script active ({} chars)", name, source.length)
         val host = GlbScriptHost("npc $name", engine, listOf(source)) { line -> LOGGER.info("[npc {}] {}", name, line) }
         // Fire `init` here (not in tick) so no other event can reach this script first, e.g. a hit that lands before
@@ -232,6 +254,11 @@ object GlbNpcScripts {
         host.fire("init", GlbScriptEvent(GlbScriptNpc(npc)))
         return NpcEntry(source, host, name).also { npcEntries[npc] = it }
     }
+
+    // displayName never falls back to null (it resolves to the type's translation key), so use the custom name and
+    // otherwise the uuid: every unnamed NPC would otherwise log under the same "entity.glbrender.glb_npc" tag.
+    private fun nameOf(npc: GlbNpc): String =
+        npc.customName?.string?.takeIf { it.isNotBlank() } ?: npc.uuid.toString().take(8)
 
     /** Each live Nashorn engine costs a few MB; cap the per-NPC fleet so a wall of scripted NPCs cannot exhaust the heap. */
     private const val MAX_NPC_SCRIPTS = 64

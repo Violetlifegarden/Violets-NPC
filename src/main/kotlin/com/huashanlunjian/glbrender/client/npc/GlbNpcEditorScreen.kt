@@ -13,6 +13,7 @@ import com.huashanlunjian.glbrender.client.npc.editor.GlbLinkedNpcSubScreen
 import com.huashanlunjian.glbrender.client.npc.editor.GlbMarksSubScreen
 import com.huashanlunjian.glbrender.client.npc.editor.GlbMovementSubScreen
 import com.huashanlunjian.glbrender.client.npc.editor.GlbNpcDialogsSubScreen
+import com.huashanlunjian.glbrender.client.npc.editor.GlbScriptConsoleScreen
 import com.huashanlunjian.glbrender.client.npc.editor.GlbScriptSubScreen
 import com.huashanlunjian.glbrender.client.npc.editor.GlbSoundsSubScreen
 import com.huashanlunjian.glbrender.client.npc.editor.GlbStatsSubScreen
@@ -296,6 +297,20 @@ class GlbNpcEditorScreen(
             }
         }
         minecraft?.setScreen(screen)
+    }
+
+    override fun openScriptConsole() {
+        val id = npcId ?: return
+        keepMenuOnClose = true
+        minecraft?.setScreen(
+            GlbScriptConsoleScreen(id) {
+                if (menu.npc?.isRemoved == false) {
+                    GlbNpcEditorScreen(menu, editorInventory, title, stats, ai, wander, advanced)
+                } else {
+                    null
+                }
+            },
+        )
     }
 
     override fun openAdvancedSub(section: Int) {

@@ -34,7 +34,7 @@ class GlbScriptSubScreen(
         top = (height - PANEL_H) / 2
         labels.clear()
         label(10, 24, "Enabled")
-        label(140, 24, "init / tick / interact · say / walkTo / lookAt / playClip", COLOR_DIM)
+        label(140, 24, "events: init tick interact damaged death timer", COLOR_DIM)
         addRenderableWidget(
             GlbToggleYesNo(left + 70, top + 20, 60, enabled) { value -> enabled = value },
         )
@@ -51,7 +51,7 @@ class GlbScriptSubScreen(
                 .bounds(left + PANEL_W - 66, top + PANEL_H - 24, 56, 20)
                 .build(),
         )
-        label(10, PANEL_H - 19, "Saved on close. Runs on the server; world scripts still apply.", COLOR_DIM)
+        label(10, PANEL_H - 19, "Saved on close · output: Advanced - Script Console", COLOR_DIM)
     }
 
     private fun label(x: Int, y: Int, text: String, color: Int = COLOR_LABEL) {

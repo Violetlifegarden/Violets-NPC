@@ -388,6 +388,15 @@ object GlbRenderNetwork {
                 registrar.playToServer(SetScriptPacket.TYPE, SetScriptPacket.STREAM_CODEC) { packet, context ->
                     SetScriptPacket.handle(packet, context)
                 }
+                // Script console: read-only pull (request -> snapshot reply), gated by the same editing session.
+                registrar.playToServer(
+                    RequestScriptConsolePacket.TYPE,
+                    RequestScriptConsolePacket.STREAM_CODEC,
+                ) { packet, context -> RequestScriptConsolePacket.handle(packet, context) }
+                registrar.playToClient(
+                    SyncScriptConsolePacket.TYPE,
+                    SyncScriptConsolePacket.STREAM_CODEC,
+                ) { packet, context -> SyncScriptConsolePacket.handleClient(packet, context) }
                 // World-level tables: the snapshot is server->client; section replacements are op-gated client->server.
                 registrar.playToClient(SyncWorldDataPacket.TYPE, SyncWorldDataPacket.STREAM_CODEC) { packet, context ->
                     SyncWorldDataPacket.handleClient(packet, context)

@@ -115,6 +115,9 @@ interface GlbEditorContext {
     /** Open the script page; returns to a rebuilt editor on close. */
     fun openScriptSub()
 
+    /** Open the read-only script console (captured output + error state); returns to a rebuilt editor on close. */
+    fun openScriptConsole()
+
     /** Open one Global world-manager sub-screen ([GLOBAL_*]); returns to a rebuilt editor on close. */
     fun openGlobalSub(section: Int)
 

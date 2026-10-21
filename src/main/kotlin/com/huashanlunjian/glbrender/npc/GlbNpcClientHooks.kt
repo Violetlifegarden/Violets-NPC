@@ -1,5 +1,6 @@
 package com.huashanlunjian.glbrender.npc
 
+import com.huashanlunjian.glbrender.npc.net.SyncScriptConsolePacket
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.network.chat.Component
 
@@ -20,4 +21,10 @@ object GlbNpcClientHooks {
 
     /** Applies a world-data snapshot ([com.huashanlunjian.glbrender.npc.net.SyncWorldDataPacket]) to the client cache. */
     var applyWorldData: ((CompoundTag) -> Unit)? = null
+
+    /**
+     * Delivers a script console reply ([SyncScriptConsolePacket]) to the open console screen, if any. The screen
+     * filters on the entity id, so a late reply for a previously viewed NPC is ignored.
+     */
+    var applyScriptConsole: ((SyncScriptConsolePacket) -> Unit)? = null
 }

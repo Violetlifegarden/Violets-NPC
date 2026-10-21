@@ -1,6 +1,7 @@
 package com.huashanlunjian.glbrender.client.npc
 
 import com.huashanlunjian.glbrender.GlbRenderContent
+import com.huashanlunjian.glbrender.client.npc.editor.GlbScriptConsoleScreen
 import com.huashanlunjian.glbrender.client.npc.world.GlbNpcWorldCache
 import com.huashanlunjian.glbrender.npc.GlbNpcClientHooks
 import net.minecraft.client.Minecraft
@@ -36,6 +37,14 @@ object GlbNpcClient {
             if (screen != null) Minecraft.getInstance().setScreen(screen)
         }
         GlbNpcClientHooks.applyWorldData = { tag -> GlbNpcWorldCache.apply(tag) }
+        // The console screen filters on the entity id, so a reply that lands after it closed (or for a previously
+        // viewed NPC) is dropped instead of leaking another NPC's logs into the open one.
+        GlbNpcClientHooks.applyScriptConsole = { packet ->
+            val screen = Minecraft.getInstance().screen
+            if (screen is GlbScriptConsoleScreen && screen.entityId == packet.entityId) {
+                screen.show(packet.snapshot)
+            }
+        }
         bus.addListener(
             EventPriority.NORMAL,
             EntityRenderersEvent.RegisterRenderers::class.java,
