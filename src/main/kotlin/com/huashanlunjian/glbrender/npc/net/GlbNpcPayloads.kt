@@ -154,7 +154,8 @@ data class SetConfigPacket(
                 }
                 val config = npc.config
                 // Clamp scale to the same sane range the descriptor loader uses, so a bad client can't blow up the model.
-                config.scale = if (packet.scale.isNaN()) Float.NaN else packet.scale.coerceIn(SCALE_MIN, SCALE_MAX)
+                config.scale = if (packet.scale.isNaN()) Float.NaN
+                else packet.scale.coerceIn(GlbNpcConfig.SCALE_MIN, GlbNpcConfig.SCALE_MAX)
                 config.yawOffset = packet.yawOffset
                 config.groundOffsetY = packet.groundOffsetY
                 config.wander = packet.wander
@@ -183,6 +184,9 @@ data class SetConfigPacket(
                 config.tint = packet.tint
                 config.dialogs = packet.dialogs
                 config.clip = packet.clip.trim()
+                // The editor's clip picker is a looping preview; a "once" left behind by a script/scene must not leak
+                // into it (scripts set the mode themselves right after writing the clip).
+                config.clipMode = GlbNpcConfig.CLIP_LOOP
                 // Clamp to the known shading modes so a bad client can't select an unwired index.
                 config.materialMode = packet.materialMode.coerceIn(
                     GlbNpcConfig.MATERIAL_PBR,
@@ -193,8 +197,6 @@ data class SetConfigPacket(
             }
         }
 
-        private const val SCALE_MIN = 0.01f
-        private const val SCALE_MAX = 16.0f
         private const val MAX_NAME = 64
         private const val MAX_DIALOG = 1024
         private const val MAX_CLIP = 128

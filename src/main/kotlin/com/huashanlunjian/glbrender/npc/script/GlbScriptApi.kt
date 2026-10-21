@@ -1,6 +1,7 @@
 package com.huashanlunjian.glbrender.npc.script
 
 import com.huashanlunjian.glbrender.npc.GlbNpc
+import com.huashanlunjian.glbrender.npc.GlbNpcConfig
 import net.minecraft.locale.Language
 import net.minecraft.network.chat.Component
 import net.minecraft.world.damagesource.DamageSource
@@ -101,16 +102,95 @@ class GlbScriptNpc(private val npc: GlbNpc) {
         npc.teleportTo(x, y, z)
     }
 
-    /** Forces a clip by name (case-insensitive). Unknown names fall back to the automatic state machine. */
+    /** Forces a clip by name (case-insensitive), looping. Unknown names fall back to the automatic state machine. */
     fun playClip(name: String) {
-        if (npc.level().isClientSide) return
-        npc.config.clip = name.trim()
+        forceClip(name, GlbNpcConfig.CLIP_LOOP)
+    }
+
+    /**
+     * Forces a clip by name (case-insensitive) with an explicit loop [mode]: `"loop"` (default) or `"once"`, which
+     * stops on the last frame until the script picks another clip or clears it. Unknown modes mean `"loop"`.
+     */
+    fun playClip(name: String, mode: String) {
+        val key = mode.trim().lowercase()
+        val clipMode = if (key == "once" || key == "hold") GlbNpcConfig.CLIP_ONCE else GlbNpcConfig.CLIP_LOOP
+        forceClip(name, clipMode)
     }
 
     /** Returns to the automatic locomotion clip selection. */
     fun clearClip() {
         if (npc.level().isClientSide) return
         npc.config.clip = ""
+    }
+
+    /** Playback speed of the forced clip; 1.0 is the authored speed (clamped to 0.05..8). */
+    fun setClipSpeed(speed: Double) {
+        if (npc.level().isClientSide || !speed.isFinite()) return
+        npc.config.clipSpeed = speed.toFloat()
+    }
+
+    /**
+     * Jumps the forced clip to [phase] (`0..1` of its length) on every client. Call it right after [playClip] to start
+     * several actors on the same frame of the same animation — a late-joining player seeks too, because the phase
+     * rides the synced config rather than a one-off packet. No effect without a forced clip.
+     */
+    fun syncClip(phase: Double) {
+        if (npc.level().isClientSide || !phase.isFinite()) return
+        npc.config.clipPhase = phase.toFloat()
+        npc.config.clipEpoch = npc.config.clipEpoch + 1
+    }
+
+    // ---- Render intents (how the NPC looks) ----
+    // These write the same synced config the editor's controls write, so every tracking client sees the change with
+    // no per-frame channel. A scene sets them per beat, not per tick.
+
+    /** Shows or hides the model, shadow, name tag and marks. AI, targeting and interaction are unaffected. */
+    fun setVisible(visible: Boolean) {
+        if (!npc.level().isClientSide) npc.config.visible = visible
+    }
+
+    /** Multiplies the model's colors by [rgb] (`0xRRGGBB`, opaque); [clearTint] restores the original colors. */
+    fun setTint(rgb: Int) {
+        if (npc.level().isClientSide) return
+        npc.config.tint = (rgb and 0xFFFFFF) or OPAQUE_ALPHA
+    }
+
+    /** Removes the color multiply, returning to the model's authored colors. */
+    fun clearTint() {
+        if (!npc.level().isClientSide) npc.config.tint = GlbNpcConfig.NO_TINT
+    }
+
+    /** Renders at full brightness (the glow look) or with normal world lighting. */
+    fun setGlow(glow: Boolean) {
+        if (!npc.level().isClientSide) npc.config.glowing = glow
+    }
+
+    /** Shading model, case-insensitive: `"pbr"`, `"vanilla"` or `"unlit"`. Unknown values are ignored. */
+    fun setShading(mode: String) {
+        if (npc.level().isClientSide) return
+        npc.config.materialMode = when (mode.trim().lowercase()) {
+            "pbr" -> GlbNpcConfig.MATERIAL_PBR
+            "vanilla" -> GlbNpcConfig.MATERIAL_VANILLA
+            "unlit" -> GlbNpcConfig.MATERIAL_UNLIT
+            else -> return
+        }
+    }
+
+    /** Per-instance render scale (clamped to the accepted range); [clearScale] inherits the model's default. */
+    fun setScale(scale: Double) {
+        if (npc.level().isClientSide || !scale.isFinite()) return
+        npc.config.scale = scale.toFloat().coerceIn(GlbNpcConfig.SCALE_MIN, GlbNpcConfig.SCALE_MAX)
+    }
+
+    /** Returns to the model descriptor's scale. */
+    fun clearScale() {
+        if (!npc.level().isClientSide) npc.config.scale = Float.NaN
+    }
+
+    private fun forceClip(name: String, mode: Int) {
+        if (npc.level().isClientSide) return
+        npc.config.clip = name.trim()
+        npc.config.clipMode = mode
     }
 
     // ---- Timers (layer 2) ----
@@ -138,6 +218,7 @@ class GlbScriptNpc(private val npc: GlbNpc) {
     private companion object {
         const val SAY_RANGE_SQR = 16.0 * 16.0
         const val MAX_TIMER_ID = 64
+        const val OPAQUE_ALPHA = 0xFF000000.toInt()
     }
 }
 

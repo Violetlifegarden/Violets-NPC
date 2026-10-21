@@ -21,6 +21,22 @@ import top.fifthlight.blazerod.render.runtime.animation.CrossfadeAnimationState
 import kotlin.math.PI
 
 /**
+ * A scripted clip override: which clip the NPC must play regardless of its locomotion state, and how. The caller
+ * rebuilds it from the synced NPC config every frame, so it is a plain value rather than a live reference.
+ *
+ * [epoch] is the server's "seek now" counter. A client that sees an [epoch] it has not applied yet jumps to [phase]
+ * (normalized `0..1`), which is how a scene aligns several actors to the same beat — including a player who joins
+ * after the clip started.
+ */
+data class GlbClipIntent(
+    val name: String,
+    val loop: GlbLoopMode = GlbLoopMode.LOOP,
+    val speed: Float = 1f,
+    val phase: Float = 0f,
+    val epoch: Int = 0,
+)
+
+/**
  * Per-entity animation runtime, the NPC counterpart of ArmorStand's `ModelController.LiveSwitched` state.
  *
  * It holds the two layers the controller evaluates each frame: the base life/locomotion clip and the optional
@@ -35,6 +51,9 @@ class NpcAnimRuntime {
     internal var baseLoop: GlbLoopMode? = null
     internal var baseItem: AnimationItemInstance? = null
     internal var baseState: AnimationState? = null
+
+    /** Last forced-clip seek epoch applied; [Int.MIN_VALUE] means "never applied" (so the first one is). */
+    internal var clipEpochSeen: Int = Int.MIN_VALUE
 
     /** Id of the table row the base clip came from; preview playback has none. Drives one-shot completion. */
     internal var baseStateId: String? = null
@@ -63,6 +82,7 @@ class NpcAnimRuntime {
         baseItem = null
         baseState = null
         baseStateId = null
+        clipEpochSeen = Int.MIN_VALUE
         fadeItem = null
         fadeState = null
         suppressedOneShot = null
@@ -154,21 +174,21 @@ object GlbNpcAnimator {
         table: GlbAnimationTable,
         gameTick: Long,
         partialTick: Float,
-        forcedClip: String = "",
+        forced: GlbClipIntent? = null,
     ): Boolean {
         if (clips.isEmpty()) return false
 
         val ctx = frameCtx(entity, gameTick, partialTick)
-        val previewClip = resolvePreviewClip(clips, forcedClip)
+        val previewClip = forced?.let { resolvePreviewClip(clips, it.name) }
         latchFinishedOneShot(runtime)
         val auto = if (previewClip == null) selectState(runtime, table, ctx, clips) else null
         val clip: AnimationItemImpl
         val loop: GlbLoopMode
-        if (previewClip != null) {
-            // Editor preview: play the picked clip on a plain loop and nothing else (no swing overlay, no head look),
-            // so what the user sees is the authored clip rather than the clip plus gameplay layers.
+        if (previewClip != null && forced != null) {
+            // Forced clip (editor preview / scripted scene): play the picked clip and nothing else (no swing overlay,
+            // no head look), so what plays is the authored clip rather than the clip plus gameplay layers.
             clip = previewClip
-            loop = GlbLoopMode.LOOP
+            loop = forced.loop
         } else {
             auto ?: return false
             // A single-clip rig (e.g. CesiumMan, which only ships a walk cycle) resolves every state to that clip in
@@ -225,8 +245,17 @@ object GlbNpcAnimator {
         if (previewClip == null && clips.size == 1) {
             (animState as? SimpleAnimationState)?.paused = auto?.first?.id == "idle"
         } else if (previewClip != null) {
-            // A preview must always advance, including on a single-clip rig whose clip idle had frozen.
-            (animState as? SimpleAnimationState)?.paused = false
+            // A preview must always advance, including on a single-clip rig whose clip idle had frozen. Speed and the
+            // syncClip seek only exist on the simple state, which is what a forced clip always uses.
+            val forcedState = animState as? SimpleAnimationState
+            if (forcedState != null && forced != null) {
+                forcedState.paused = false
+                forcedState.speed = forced.speed
+                if (runtime.clipEpochSeen != forced.epoch) {
+                    runtime.clipEpochSeen = forced.epoch
+                    forcedState.seek(forced.phase * forcedState.duration)
+                }
+            }
         }
 
         val fadeItem = runtime.fadeItem

@@ -10,7 +10,10 @@
 // event.getNpc()    -> getUuid / getDisplayName / isAlive / getHealth / getMaxHealth / getX / getY / getZ / say(text)
 //                      动作：walkTo(x,y,z[,speed]) / walkToPlayer(player[,speed]) / followPlayer(player[,speed])
 //                            stopMoving / releaseMovement / isMoving / lookAt(x,y,z) / lookAtPlayer(player)
-//                            teleport(x,y,z) / playClip(name) / clearClip
+//                            teleport(x,y,z) / playClip(name[,mode]) / clearClip
+//                            setClipSpeed(speed) / syncClip(phase)
+//                      外观：setVisible(bool) / setTint(0xRRGGBB) / clearTint / setGlow(bool)
+//                            setShading("pbr"|"vanilla"|"unlit") / setScale(n) / clearScale
 //                      定时器：startTimer(id,ticks[,repeat]) / stopTimer(id) / isTimerRunning(id)
 // event.getPlayer() -> 仅 interact 事件：getUuid / getName / getHealth / getX / getY / getZ / sendMessage(text)
 // damaged/death 事件：getSource()（伤害类型，如 mob_attack/fall）/ getAmount() / getAttackerName() / getAttacker()
@@ -81,3 +84,24 @@ function interact(event) {
 //     event.getNpc().startTimer("beat", 20, true);   // 重复：每 20 tick 触发一次 timer("beat")
 // }
 // 停止：event.getNpc().stopTimer("beat");  查询：event.getNpc().isTimerRunning("beat")
+
+// 渲染示例（外观意图）：写入同步配置，所有在场客户端都会看到，不需要每 tick 调用。
+// 动画：playClip(name, "once") 播一次停在最后一帧；不带 mode 则循环。
+//       setClipSpeed(0.5) 半速；syncClip(0.25) 让多个 NPC 跳到同一段动作的 25% 处（开场齐舞）。
+// function init(event) {
+//     var npc = event.getNpc();
+//     npc.playClip("Dance", "once");
+//     npc.setClipSpeed(1.5);
+//     // npc.syncClip(0);                                  // 0..1，按片段长度取相位
+//     // npc.clearClip();                                  // 回到自动的走路/待机状态机
+// }
+//
+// function interact(event) {
+//     var npc = event.getNpc();
+//     npc.setTint(0xFF8000);                            // 橙色染色（乘算原色）
+//     npc.setGlow(true);                                // 全亮（发光观感）
+//     npc.setShading("unlit");                          // pbr / vanilla / unlit
+//     npc.setScale(1.5);                                // 放大 1.5 倍
+//     // npc.clearTint(); npc.clearScale();             // 恢复原样
+//     // npc.setVisible(false);                         // 隐藏模型/影子/名牌（AI 与交互不受影响）
+// }

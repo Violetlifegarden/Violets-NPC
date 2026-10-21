@@ -142,6 +142,15 @@ class GlbNpcConfig(private val npc: GlbNpc) {
         set(value) = npc.entityData.set(DATA_MAX_HEALTH, value)
 
     /**
+     * Whether the renderer draws this NPC at all. False hides the model, blob shadow, name tag and overhead marks
+     * (see [com.huashanlunjian.glbrender.client.npc.GlbNpcRenderer.shouldRender]) without touching AI, targeting or
+     * interaction — vanilla invisibility stays a separate effect. Scenes use it to stage actors in and out.
+     */
+    var visible: Boolean
+        get() = npc.entityData.get(DATA_VISIBLE)
+        set(value) = npc.entityData.set(DATA_VISIBLE, value)
+
+    /**
      * Whether the NPC renders at full brightness (see-through-glow look). Drives [GlbNpcModels.draw] to pass
      * `FULL_BRIGHT` as the scene light instead of the world's packed light. Rendered client-side from this synced flag.
      */
@@ -181,6 +190,35 @@ class GlbNpcConfig(private val npc: GlbNpc) {
     var clip: String
         get() = npc.entityData.get(DATA_CLIP)
         set(value) = npc.entityData.set(DATA_CLIP, value)
+
+    /**
+     * How a forced [clip] plays: [CLIP_LOOP] repeats it, [CLIP_ONCE] stops on the last frame until the script picks
+     * another clip. Only meaningful while [clip] is set.
+     */
+    var clipMode: Int
+        get() = npc.entityData.get(DATA_CLIP_MODE)
+        set(value) = npc.entityData.set(DATA_CLIP_MODE, value.coerceIn(CLIP_LOOP, CLIP_ONCE))
+
+    /** Playback speed multiplier for a forced [clip]; 1.0 plays the clip at its authored speed. */
+    var clipSpeed: Float
+        get() = npc.entityData.get(DATA_CLIP_SPEED)
+        set(value) = npc.entityData.set(DATA_CLIP_SPEED, value.takeIf { it.isFinite() }?.coerceIn(CLIP_SPEED_MIN, CLIP_SPEED_MAX) ?: 1f)
+
+    /**
+     * Normalized `0..1` position the last `syncClip` call asked a forced [clip] to jump to. The client re-applies it
+     * only when [clipEpoch] changes, so ordinary playback is never disturbed.
+     */
+    var clipPhase: Float
+        get() = npc.entityData.get(DATA_CLIP_PHASE)
+        set(value) = npc.entityData.set(DATA_CLIP_PHASE, value.takeIf { it.isFinite() }?.let { ((it % 1f) + 1f) % 1f } ?: 0f)
+
+    /**
+     * Counter bumped by `syncClip`. A client that sees a new value seeks its forced clip to [clipPhase] — the scene
+     * alignment primitive (e.g. a group dance starting on the same beat), including for a player who joins late.
+     */
+    var clipEpoch: Int
+        get() = npc.entityData.get(DATA_CLIP_EPOCH)
+        set(value) = npc.entityData.set(DATA_CLIP_EPOCH, value)
 
     /**
      * Shading model for PBR-authored primitives: [MATERIAL_PBR] (metallic-roughness, the default),
@@ -273,6 +311,11 @@ class GlbNpcConfig(private val npc: GlbNpc) {
         tag.putInt(KEY_TINT, tint)
         tag.putString(KEY_DIALOGS, dialogs)
         tag.putString(KEY_CLIP, clip)
+        tag.putInt(KEY_CLIP_MODE, clipMode)
+        tag.putFloat(KEY_CLIP_SPEED, clipSpeed)
+        tag.putFloat(KEY_CLIP_PHASE, clipPhase)
+        tag.putInt(KEY_CLIP_EPOCH, clipEpoch)
+        tag.putBoolean(KEY_VISIBLE, visible)
         tag.putInt(KEY_MATERIAL_MODE, materialMode)
         tag.putString(KEY_DROP_CHANCES, dropChances)
         tag.putString(KEY_SCRIPT_SOURCE, scriptSource)
@@ -299,6 +342,11 @@ class GlbNpcConfig(private val npc: GlbNpc) {
         tint = if (tag.contains(KEY_TINT)) tag.getInt(KEY_TINT) else NO_TINT
         if (tag.contains(KEY_DIALOGS)) dialogs = tag.getString(KEY_DIALOGS)
         if (tag.contains(KEY_CLIP)) clip = tag.getString(KEY_CLIP)
+        if (tag.contains(KEY_CLIP_MODE)) clipMode = tag.getInt(KEY_CLIP_MODE)
+        if (tag.contains(KEY_CLIP_SPEED)) clipSpeed = tag.getFloat(KEY_CLIP_SPEED)
+        if (tag.contains(KEY_CLIP_PHASE)) clipPhase = tag.getFloat(KEY_CLIP_PHASE)
+        if (tag.contains(KEY_CLIP_EPOCH)) clipEpoch = tag.getInt(KEY_CLIP_EPOCH)
+        if (tag.contains(KEY_VISIBLE)) visible = tag.getBoolean(KEY_VISIBLE)
         materialMode = when {
             tag.contains(KEY_MATERIAL_MODE) -> tag.getInt(KEY_MATERIAL_MODE)
             // Older saves only carried the PBR on/off flag: on was PBR, off was the vanilla-lit path.
@@ -345,6 +393,16 @@ class GlbNpcConfig(private val npc: GlbNpc) {
             SynchedEntityData.defineId(GlbNpc::class.java, EntityDataSerializers.STRING)
         private val DATA_CLIP: EntityDataAccessor<String> =
             SynchedEntityData.defineId(GlbNpc::class.java, EntityDataSerializers.STRING)
+        private val DATA_CLIP_MODE: EntityDataAccessor<Int> =
+            SynchedEntityData.defineId(GlbNpc::class.java, EntityDataSerializers.INT)
+        private val DATA_CLIP_SPEED: EntityDataAccessor<Float> =
+            SynchedEntityData.defineId(GlbNpc::class.java, EntityDataSerializers.FLOAT)
+        private val DATA_CLIP_PHASE: EntityDataAccessor<Float> =
+            SynchedEntityData.defineId(GlbNpc::class.java, EntityDataSerializers.FLOAT)
+        private val DATA_CLIP_EPOCH: EntityDataAccessor<Int> =
+            SynchedEntityData.defineId(GlbNpc::class.java, EntityDataSerializers.INT)
+        private val DATA_VISIBLE: EntityDataAccessor<Boolean> =
+            SynchedEntityData.defineId(GlbNpc::class.java, EntityDataSerializers.BOOLEAN)
         private val DATA_MATERIAL_MODE: EntityDataAccessor<Int> =
             SynchedEntityData.defineId(GlbNpc::class.java, EntityDataSerializers.INT)
         private val DATA_DROP_CHANCES: EntityDataAccessor<String> =
@@ -375,6 +433,11 @@ class GlbNpcConfig(private val npc: GlbNpc) {
         private const val KEY_TINT = "GlbTint"
         private const val KEY_DIALOGS = "GlbDialogs"
         private const val KEY_CLIP = "GlbClip"
+        private const val KEY_CLIP_MODE = "GlbClipMode"
+        private const val KEY_CLIP_SPEED = "GlbClipSpeed"
+        private const val KEY_CLIP_PHASE = "GlbClipPhase"
+        private const val KEY_CLIP_EPOCH = "GlbClipEpoch"
+        private const val KEY_VISIBLE = "GlbVisible"
         private const val KEY_MATERIAL_MODE = "GlbMaterialMode"
         private const val KEY_DROP_CHANCES = "GlbDropChances"
         private const val KEY_SCRIPT_SOURCE = "GlbScriptSource"
@@ -405,6 +468,18 @@ class GlbNpcConfig(private val npc: GlbNpc) {
         const val MATERIAL_PBR = 0
         const val MATERIAL_VANILLA = 1
         const val MATERIAL_UNLIT = 2
+
+        /** Forced-clip playback modes (see [clipMode]); [CLIP_ONCE] holds the final frame. */
+        const val CLIP_LOOP = 0
+        const val CLIP_ONCE = 1
+
+        /** Accepted range for [clipSpeed]: slow-motion through a fast-forwarded scene beat. */
+        const val CLIP_SPEED_MIN = 0.05f
+        const val CLIP_SPEED_MAX = 8.0f
+
+        /** Accepted per-instance scale range, shared by the editor packet and the script action API. */
+        const val SCALE_MIN = 0.01f
+        const val SCALE_MAX = 16.0f
 
         /** CustomNPC's drop-chance default and upper bound: a filled loot slot drops on every death. */
         const val DEFAULT_DROP_CHANCE = 100.0f
@@ -474,6 +549,11 @@ class GlbNpcConfig(private val npc: GlbNpc) {
             builder.define(DATA_TINT, NO_TINT)
             builder.define(DATA_DIALOGS, "")
             builder.define(DATA_CLIP, "")
+            builder.define(DATA_CLIP_MODE, CLIP_LOOP)
+            builder.define(DATA_CLIP_SPEED, 1f)
+            builder.define(DATA_CLIP_PHASE, 0f)
+            builder.define(DATA_CLIP_EPOCH, 0)
+            builder.define(DATA_VISIBLE, true)
             builder.define(DATA_MATERIAL_MODE, MATERIAL_PBR)
             builder.define(DATA_DROP_CHANCES, DEFAULT_DROP_CHANCES)
             builder.define(DATA_SCRIPT_SOURCE, "")

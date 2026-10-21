@@ -1,5 +1,7 @@
 package com.huashanlunjian.glbrender.client.npc
 
+import com.huashanlunjian.glbrender.client.npc.anim.GlbClipIntent
+import com.huashanlunjian.glbrender.client.npc.anim.GlbLoopMode
 import com.huashanlunjian.glbrender.client.npc.anim.GlbNpcAnimator
 import com.huashanlunjian.glbrender.client.npc.anim.NpcAnimRuntime
 import com.huashanlunjian.glbrender.npc.GlbModels
@@ -113,9 +115,23 @@ object GlbNpcModels {
             val clips = GlbModelRegistry.clipsFor(modelId)
             if (!clips.isNullOrEmpty()) {
                 val gameTick = Minecraft.getInstance().level?.gameTime ?: entity.tickCount.toLong()
+                // A clip name in the synced config is the scripted/editor override; empty means the locomotion table.
+                val forced = entity.config.clip.takeIf { it.isNotEmpty() }?.let { name ->
+                    GlbClipIntent(
+                        name = name,
+                        loop = if (entity.config.clipMode == GlbNpcConfig.CLIP_ONCE) {
+                            GlbLoopMode.PLAY_ONCE
+                        } else {
+                            GlbLoopMode.LOOP
+                        },
+                        speed = entity.config.clipSpeed,
+                        phase = entity.config.clipPhase,
+                        epoch = entity.config.clipEpoch,
+                    )
+                }
                 GlbNpcAnimator.animate(
                     entry.anim, entity, instance, clips,
-                    GlbModelRegistry.animationTable, gameTick, partialTick, entity.config.clip,
+                    GlbModelRegistry.animationTable, gameTick, partialTick, forced,
                 )
             }
             instance.updateRenderData(partialTick)

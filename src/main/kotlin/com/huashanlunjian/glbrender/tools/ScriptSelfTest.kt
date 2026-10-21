@@ -175,6 +175,16 @@ fun main() {
                 npc.lookAtPlayer(player);
                 npc.playClip("Wave");
                 npc.clearClip();
+                npc.playClip("Wave", "once");
+                npc.setClipSpeed(0.5);
+                npc.syncClip(0.25);
+                npc.setTint(16744448);
+                npc.clearTint();
+                npc.setGlow(true);
+                npc.setShading("unlit");
+                npc.setScale(1.5);
+                npc.clearScale();
+                npc.setVisible(false);
                 npc.teleport(4, 70, 4);
                 npc.followPlayer(player);
                 npc.followPlayer(player, 1.2);
@@ -200,6 +210,16 @@ fun main() {
             "lookAtPlayer(Steve)",
             "playClip(Wave)",
             "clearClip()",
+            "playClip(Wave,once)",
+            "setClipSpeed(0.5)",
+            "syncClip(0.25)",
+            "setTint(16744448)",
+            "clearTint()",
+            "setGlow(true)",
+            "setShading(unlit)",
+            "setScale(1.5)",
+            "clearScale()",
+            "setVisible(false)",
             "teleport(4.0,70.0,4.0)",
             "followPlayer(Steve,1.0)",
             "followPlayer(Steve,1.2)",
@@ -273,8 +293,48 @@ class FakeNpc(private val name: String) {
         actions += "playClip($name)"
     }
 
+    fun playClip(name: String, mode: String) {
+        actions += "playClip($name,$mode)"
+    }
+
     fun clearClip() {
         actions += "clearClip()"
+    }
+
+    fun setClipSpeed(speed: Double) {
+        actions += "setClipSpeed($speed)"
+    }
+
+    fun syncClip(phase: Double) {
+        actions += "syncClip($phase)"
+    }
+
+    fun setVisible(visible: Boolean) {
+        actions += "setVisible($visible)"
+    }
+
+    fun setTint(rgb: Int) {
+        actions += "setTint($rgb)"
+    }
+
+    fun clearTint() {
+        actions += "clearTint()"
+    }
+
+    fun setGlow(glow: Boolean) {
+        actions += "setGlow($glow)"
+    }
+
+    fun setShading(mode: String) {
+        actions += "setShading($mode)"
+    }
+
+    fun setScale(scale: Double) {
+        actions += "setScale($scale)"
+    }
+
+    fun clearScale() {
+        actions += "clearScale()"
     }
 
     fun teleport(x: Double, y: Double, z: Double) {

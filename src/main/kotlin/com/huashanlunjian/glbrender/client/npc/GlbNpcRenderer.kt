@@ -130,11 +130,16 @@ class GlbNpcRenderer(context: EntityRendererProvider.Context) : EntityRenderer<G
     }
 
     /**
+     * A scene can stage an actor out with `config.visible = false`. Returning false here (rather than only skipping
+     * the model in [render]) also suppresses the dispatcher's blob shadow and the name tag/marks, and does it without
+     * touching AI, targeting or interaction the way vanilla invisibility would.
+     *
      * The base implementation frustum-tests the entity's vanilla bounding box, but the GLB is drawn scaled about its
      * feet (plus the per-model ground offset), so an enlarged model gets culled while still on screen. Test a box
      * grown the same way, keeping the base method's distance check and `noCulling` escape hatch.
      */
     override fun shouldRender(entity: GlbNpc, frustum: Frustum, camX: Double, camY: Double, camZ: Double): Boolean {
+        if (!entity.config.visible) return false
         if (!entity.shouldRender(camX, camY, camZ)) return false
         if (entity.noCulling) return true
         val descriptor = descriptor(entity) ?: return frustum.isVisible(entity.getBoundingBoxForCulling().inflate(0.5))
