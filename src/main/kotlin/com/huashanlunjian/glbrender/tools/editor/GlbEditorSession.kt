@@ -2,6 +2,7 @@ package com.huashanlunjian.glbrender.tools.editor
 
 import org.joml.Matrix4f
 import org.joml.Matrix4fc
+import org.joml.Quaternionf
 import org.joml.Vector3f
 import org.lwjgl.opengl.GL11
 import org.lwjgl.opengl.GL30
@@ -12,6 +13,7 @@ import top.fifthlight.blazerod.gl.GpuTexture
 import top.fifthlight.blazerod.gl.TextureFormat
 import top.fifthlight.blazerod.model.Model
 import top.fifthlight.blazerod.model.Node
+import top.fifthlight.blazerod.model.TransformId
 import top.fifthlight.blazerod.model.animation.Animation
 import top.fifthlight.blazerod.model.animation.AnimationState
 import top.fifthlight.blazerod.model.loader.LoadContext
@@ -31,6 +33,7 @@ import java.awt.image.BufferedImage
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Path
+import java.util.Locale
 import kotlin.io.path.extension
 import kotlin.io.path.inputStream
 import kotlin.math.max
@@ -38,6 +41,9 @@ import java.util.ServiceLoader
 
 /** One row of the scene hierarchy: a node name, its render-scene index, and its tree depth. */
 data class BoneRow(val label: String, val nodeIndex: Int, val depth: Int)
+
+/** A key of the additive layer, flattened to degrees for the UI and the sidecar file. */
+data class KeyView(val time: Float, val x: Float, val y: Float, val z: Float)
 
 /**
  * Owns everything the editor draws: the loaded model, its render scene and instance, the current clip and a
@@ -71,7 +77,8 @@ class GlbEditorSession(
     /** -1 is the bind pose (nothing applied). */
     var clipIndex: Int = -1
         private set
-    var duration: Float = 0f
+    /** Timeline length: the clip's own duration until the user changes it. */
+    var duration: Float = 2f
         private set
     var time: Float = 0f
         private set
@@ -79,12 +86,32 @@ class GlbEditorSession(
     /** Read every frame by [advance]; the UI owns the value. */
     var playing: Boolean = true
 
+    private var clipDuration: Float = 0f
+
     private var item: AnimationItem? = null
     private var itemInstance: AnimationItemInstance? = null
     private var clipState: AnimationState? = null
     private val clock = TimedAnimationContext()
 
     private var modelHeight: Float = 1.8f
+
+    /**
+     * The additive layer: per-bone rotation keys, written into [TransformId.RELATIVE_ANIMATION] so they
+     * multiply on top of whatever the base clip wrote into [TransformId.ABSOLUTE]. Local space, so a bone's
+     * gesture composes the same way over idle, walk or the bind pose.
+     */
+    private val tracks = HashMap<Int, MutableList<RotationKey>>()
+
+    /** Uncommitted slider value; it outranks the sampled track until the value is written to a key. */
+    private var overrideNode: Int = -1
+    private val overrideRotation = Quaternionf()
+
+    private val sampleRotation = Quaternionf()
+    private val eulerTmp = Vector3f()
+
+    private class RotationKey(val time: Float) {
+        val rotation = Quaternionf()
+    }
 
     suspend fun load() {
         val fileLoader = ServiceLoader.load(ModelFileLoader::class.java).toList()
@@ -110,7 +137,7 @@ class GlbEditorSession(
         modelHeight = measureHeight()
     }
 
-    /** Bind pose for -1, a fresh clip state for anything else. */
+    /** Bind pose for -1, a fresh clip state for anything else. Edits in the additive layer survive. */
     fun selectClip(index: Int) {
         clipIndex = index
         instance.clearTransform()
@@ -119,15 +146,15 @@ class GlbEditorSession(
         item = newItem
         itemInstance = newItem?.let { AnimationItemInstance.Factory.of(it) }
         clipState = itemInstance?.createState(clock)
-        duration = newItem?.duration ?: 0f
+        clipDuration = newItem?.duration?.takeIf { it > 0f } ?: 0f
+        duration = if (clipDuration > 0f) clipDuration else DEFAULT_DURATION
         time = 0f
         clock.tick = 0
         applyPose(0f)
     }
 
     fun seek(seconds: Float) {
-        time = if (duration > 0f) seconds.coerceIn(0f, duration) else 0f
-        clock.tick = (time * TICKS_PER_SECOND).toLong()
+        time = seconds.coerceIn(0f, duration)
         applyPose(0f)
     }
 
@@ -135,21 +162,171 @@ class GlbEditorSession(
         if (playing && duration > 0f) {
             time += deltaSeconds
             if (time >= duration) time %= duration
-            clock.tick = (time * TICKS_PER_SECOND).toLong()
-            applyPose(deltaSeconds * TICKS_PER_SECOND)
-        } else {
-            applyPose(0f)
         }
+        applyPose(deltaSeconds * TICKS_PER_SECOND)
+    }
+
+    fun setDuration(seconds: Float) {
+        duration = seconds.coerceIn(0.1f, 60f)
+        if (time > duration) time = duration
+        applyPose(0f)
+    }
+
+    fun setLiveRotation(nodeIndex: Int, xDeg: Float, yDeg: Float, zDeg: Float) {
+        overrideNode = nodeIndex
+        overrideRotation.rotationXYZ(
+            Math.toRadians(xDeg.toDouble()).toFloat(),
+            Math.toRadians(yDeg.toDouble()).toFloat(),
+            Math.toRadians(zDeg.toDouble()).toFloat(),
+        )
+    }
+
+    fun clearLiveRotation() {
+        overrideNode = -1
+    }
+
+    fun keysOf(nodeIndex: Int): List<KeyView> {
+        val list = tracks[nodeIndex] ?: return emptyList()
+        return list.map { key ->
+            key.rotation.getEulerAnglesXYZ(eulerTmp)
+            KeyView(
+                time = key.time,
+                x = Math.toDegrees(eulerTmp.x.toDouble()).toFloat(),
+                y = Math.toDegrees(eulerTmp.y.toDouble()).toFloat(),
+                z = Math.toDegrees(eulerTmp.z.toDouble()).toFloat(),
+            )
+        }
+    }
+
+    /** Records the slider rotation at [seconds], replacing a key already sitting on that instant. */
+    fun addKey(nodeIndex: Int, seconds: Float, xDeg: Float, yDeg: Float, zDeg: Float) {
+        val list = tracks.getOrPut(nodeIndex) { mutableListOf() }
+        val key = list.firstOrNull { kotlin.math.abs(it.time - seconds) < KEY_MERGE_SECONDS }
+            ?: RotationKey(seconds.coerceIn(0f, duration)).also {
+                list.add(it)
+                list.sortBy { other -> other.time }
+            }
+        key.rotation.rotationXYZ(
+            Math.toRadians(xDeg.toDouble()).toFloat(),
+            Math.toRadians(yDeg.toDouble()).toFloat(),
+            Math.toRadians(zDeg.toDouble()).toFloat(),
+        )
+        applyPose(0f)
+    }
+
+    /** Removes the key closest to [seconds]; returns false when that bone has no keys. */
+    fun removeKeyNear(nodeIndex: Int, seconds: Float): Boolean {
+        val list = tracks[nodeIndex] ?: return false
+        val key = list.minByOrNull { kotlin.math.abs(it.time - seconds) } ?: return false
+        list.remove(key)
+        if (list.isEmpty()) tracks.remove(nodeIndex)
+        applyPose(0f)
+        return true
+    }
+
+    /** Euler degrees of what the selected bone currently shows: its track sample, or the dragged value. */
+    fun fillEffectiveEuler(nodeIndex: Int, dest: FloatArray) {
+        val rotation = when {
+            nodeIndex == overrideNode -> overrideRotation
+            nodeIndex >= 0 -> sampleTrack(nodeIndex, time)
+            else -> null
+        }
+        if (rotation == null) {
+            dest[0] = 0f
+            dest[1] = 0f
+            dest[2] = 0f
+            return
+        }
+        rotation.getEulerAnglesXYZ(eulerTmp)
+        dest[0] = Math.toDegrees(eulerTmp.x.toDouble()).toFloat()
+        dest[1] = Math.toDegrees(eulerTmp.y.toDouble()).toFloat()
+        dest[2] = Math.toDegrees(eulerTmp.z.toDouble()).toFloat()
+    }
+
+    /** Writes the additive layer as a sidecar JSON the mod can load later. Returns a status line. */
+    fun saveDraft(path: Path): String {
+        val rows = tracks.entries
+            .map { (node, keys) -> boneName(node) to keys }
+            .sortedBy { it.first }
+        val keyCount = rows.sumOf { it.second.size }
+        val builder = StringBuilder()
+        builder.append("{\n")
+        builder.append("  \"format\": \"glbrender-clip\",\n")
+        builder.append("  \"version\": 1,\n")
+        builder.append("  \"model\": \"").append(jsonEscape(modelPath.fileName.toString())).append("\",\n")
+        builder.append("  \"additive\": true,\n")
+        builder.append("  \"duration\": ").append(fmt(duration)).append(",\n")
+        builder.append("  \"tracks\": [\n")
+        rows.forEachIndexed { index, (bone, keys) ->
+            builder.append("    { \"bone\": \"").append(jsonEscape(bone)).append("\", \"keys\": [")
+            keys.forEachIndexed { keyIndex, key ->
+                if (keyIndex > 0) builder.append(", ")
+                builder.append("{\"time\": ").append(fmt(key.time))
+                builder.append(", \"rotation\": [")
+                    .append(fmt(key.rotation.x)).append(", ")
+                    .append(fmt(key.rotation.y)).append(", ")
+                    .append(fmt(key.rotation.z)).append(", ")
+                    .append(fmt(key.rotation.w))
+                builder.append("]}")
+            }
+            builder.append("] }").append(if (index < rows.lastIndex) "," else "").append("\n")
+        }
+        builder.append("  ]\n}\n")
+        path.toAbsolutePath().parent?.toFile()?.mkdirs()
+        path.toFile().writeText(builder.toString())
+        // The path already sits in the output field, so the status line only reports the counts.
+        println("saved       = ${path.toAbsolutePath()}")
+        return "已保存 ${rows.size} 根骨骼 / $keyCount 个关键帧"
+    }
+
+    private fun boneName(nodeIndex: Int): String =
+        bones.firstOrNull { it.nodeIndex == nodeIndex }?.label ?: "node $nodeIndex"
+
+    private fun sampleTrack(nodeIndex: Int, seconds: Float): Quaternionf? {
+        val list = tracks[nodeIndex] ?: return null
+        if (list.isEmpty()) return null
+        if (seconds <= list.first().time) return list.first().rotation
+        if (seconds >= list.last().time) return list.last().rotation
+        for (index in 0 until list.size - 1) {
+            val start = list[index]
+            val end = list[index + 1]
+            if (seconds > end.time) continue
+            val span = end.time - start.time
+            var weight = if (span <= 0f) 0f else (seconds - start.time) / span
+            // Smoothstep on the interval: keys ease in and out instead of sliding at a constant rate.
+            weight = weight * weight * (3f - 2f * weight)
+            return sampleRotation.set(start.rotation).slerp(end.rotation, weight.coerceIn(0f, 1f))
+        }
+        return list.last().rotation
     }
 
     private fun applyPose(deltaTicks: Float) {
         val instanceItem = itemInstance
         val state = clipState
         if (instanceItem != null && state != null) {
+            // The gesture timeline can be longer than the clip, so the base loops underneath it.
+            val clipTime = if (clipDuration > 0f) time % clipDuration else time
+            clock.tick = (clipTime * TICKS_PER_SECOND).toLong()
             state.updateTime(clock)
             instanceItem.apply(instance, instanceItem.update(clock, state))
         }
+        applyAdditive()
         instance.updateRenderData(deltaTicks)
+    }
+
+    private fun applyAdditive() {
+        for (node in tracks.keys) {
+            if (node == overrideNode) continue
+            val rotation = sampleTrack(node, time) ?: continue
+            instance.setTransformDecomposed(node, TransformId.RELATIVE_ANIMATION) {
+                this.rotation.set(rotation)
+            }
+        }
+        if (overrideNode >= 0) {
+            instance.setTransformDecomposed(overrideNode, TransformId.RELATIVE_ANIMATION) {
+                rotation.set(overrideRotation)
+            }
+        }
     }
 
     /**
@@ -216,6 +393,25 @@ class GlbEditorSession(
         /** Looking down the -z side, which is where a glTF character's face points. */
         const val DEFAULT_YAW = 180f
         const val DEFAULT_PITCH = 8f
+
+        /** Timeline length when no clip is selected (a standalone gesture has no other length). */
+        const val DEFAULT_DURATION = 2f
+
+        /** Adding a key this close to an existing one overwrites it instead of stacking. */
+        private const val KEY_MERGE_SECONDS = 1f / 60f
+
+        private fun fmt(value: Float): String = String.format(Locale.ROOT, "%.6f", value)
+
+        private fun jsonEscape(text: String): String = buildString {
+            for (c in text) {
+                when {
+                    c == '"' -> append("\\\"")
+                    c == '\\' -> append("\\\\")
+                    c < ' ' -> append(String.format(Locale.ROOT, "\\u%04x", c.code))
+                    else -> append(c)
+                }
+            }
+        }
     }
 }
 

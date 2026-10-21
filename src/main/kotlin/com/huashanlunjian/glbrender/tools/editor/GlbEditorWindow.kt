@@ -10,53 +10,99 @@ import java.awt.event.MouseWheelEvent
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 import java.awt.image.BufferedImage
+import java.util.Locale
 import javax.swing.BorderFactory
 import javax.swing.Box
 import javax.swing.BoxLayout
+import javax.swing.DefaultListModel
 import javax.swing.JButton
 import javax.swing.JComboBox
 import javax.swing.JFrame
 import javax.swing.JLabel
+import javax.swing.JList
 import javax.swing.JPanel
 import javax.swing.JScrollPane
 import javax.swing.JSlider
+import javax.swing.JSpinner
+import javax.swing.JTextField
 import javax.swing.JTree
+import javax.swing.SpinnerNumberModel
+import javax.swing.SwingConstants
 import javax.swing.Timer
 import javax.swing.tree.DefaultMutableTreeNode
 import javax.swing.tree.DefaultTreeModel
+import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.roundToInt
 
 /**
  * Everything the Swing side may read or write. The render loop runs on the GL thread and publishes a fresh
  * [image] every frame; the UI only ever writes plain floats/ints that the loop picks up next frame, and
- * structural changes (clip switches) go through [clipEpoch] so the GL thread performs them.
+ * structural changes (clip switches, keys) go through epochs so the GL thread performs them.
  */
 class EditorUiState {
     @Volatile var image: BufferedImage? = null
     @Volatile var clipIndex: Int = -1
     @Volatile var clipEpoch: Int = 0
     @Volatile var playing: Boolean = true
-    /** Milliseconds written by the UI on a scrub; the GL thread consumes it and resets to -1. */
+    /** Written by the UI on a scrub; the GL thread consumes it and resets to -1. */
     @Volatile var seekSeconds: Float = -1f
     @Volatile var time: Float = 0f
-    @Volatile var duration: Float = 0f
+    @Volatile var duration: Float = 2f
     @Volatile var yawDeg: Float = GlbEditorSession.DEFAULT_YAW
     @Volatile var pitchDeg: Float = GlbEditorSession.DEFAULT_PITCH
     @Volatile var distance: Float = 3f
     @Volatile var targetY: Float = 0.9f
     @Volatile var running: Boolean = true
+
+    // Additive layer editing. The GL thread publishes the sampled track back into editX/Y/Z; the UI writes
+    // them while the sliders are dragged and raises editDirty so that drag wins over the sample.
+    @Volatile var selectedNode: Int = -1
+    @Volatile var selectedBone: String = ""
+    @Volatile var editX: Float = 0f
+    @Volatile var editY: Float = 0f
+    @Volatile var editZ: Float = 0f
+    @Volatile var editDirty: Boolean = false
+    @Volatile var draggingSliders: Boolean = false
+    /** Bumped by the GL thread after it published new slider values. */
+    @Volatile var liveEpoch: Int = 0
+    @Volatile var keySnapshot: List<KeyView> = emptyList()
+    @Volatile var keyEpoch: Int = 0
+    @Volatile var addKeyEpoch: Int = 0
+    @Volatile var removeKeyEpoch: Int = 0
+    @Volatile var durationEpoch: Int = 0
+    @Volatile var requestedDuration: Float = 2f
+    @Volatile var saveEpoch: Int = 0
+    @Volatile var savePath: String = ""
+    @Volatile var status: String = " "
 }
 
-/** The editor's frame: viewport, clip picker, transport and the scene hierarchy. Construct on the EDT. */
+/** The editor's frame: viewport, clip picker, transport, hierarchy and the keyframe controls. Construct on the EDT. */
 class EditorWindow(
     private val session: GlbEditorSession,
     private val state: EditorUiState,
 ) : JFrame("glTF 动画编辑器 — ${session.modelName}") {
     private var syncingSlider = false
+    private var syncingSliders = false
+    private var syncingDuration = false
+    private var appliedLiveEpoch = -1
+    private var appliedKeyEpoch = -1
+
     private val slider = JSlider(0, 1000, 0)
     private val timeLabel = JLabel("0.00 / 0.00 s")
     private val playButton = JButton("暂停")
     private val boneLabel = JLabel("未选择骨骼")
+    private val statusLabel = JLabel(" ")
+    private val keyModel = DefaultListModel<String>()
+    private val keyList = JList(keyModel)
+    private val durationSpinner = JSpinner(SpinnerNumberModel(2.0, 0.1, 60.0, 0.1))
+    private val pathField = JTextField(state.savePath)
+    private var shownKeys: List<KeyView> = emptyList()
+
+    private val controlX = RotationControl("X") { state.editX = it }
+    private val controlY = RotationControl("Y") { state.editY = it }
+    private val controlZ = RotationControl("Z") { state.editZ = it }
+
     private val uiTimer: Timer
 
     init {
@@ -69,17 +115,19 @@ class EditorWindow(
 
         contentPane.layout = BorderLayout()
         contentPane.add(ViewportPanel(state), BorderLayout.CENTER)
-        contentPane.add(buildSidePanel(), BorderLayout.EAST)
+        val side = buildSidePanel()
+        contentPane.add(
+            JScrollPane(side).apply {
+                border = null
+                verticalScrollBarPolicy = JScrollPane.VERTICAL_SCROLLBAR_AS_NEEDED
+                horizontalScrollBarPolicy = JScrollPane.HORIZONTAL_SCROLLBAR_NEVER
+                preferredSize = Dimension(PANEL_WIDTH + 20, 720)
+            },
+            BorderLayout.EAST,
+        )
+        contentPane.add(buildSaveBar(), BorderLayout.SOUTH)
 
-        uiTimer = Timer(50) {
-            if (!slider.valueIsAdjusting && state.duration > 0f) {
-                syncingSlider = true
-                slider.value = ((state.time / state.duration) * 1000f).toInt().coerceIn(0, 1000)
-                syncingSlider = false
-            }
-            timeLabel.text = "%.2f / %.2f s".format(state.time, state.duration)
-            if (state.playing != (playButton.text == "暂停")) playButton.text = if (state.playing) "暂停" else "播放"
-        }.apply { start() }
+        uiTimer = Timer(50) { syncUi() }.apply { start() }
 
         addWindowListener(object : WindowAdapter() {
             override fun windowClosed(e: WindowEvent) {
@@ -92,11 +140,54 @@ class EditorWindow(
         isVisible = true
     }
 
+    private fun syncUi() {
+        if (!slider.valueIsAdjusting && state.duration > 0f) {
+            syncingSlider = true
+            slider.value = ((state.time / state.duration) * 1000f).toInt().coerceIn(0, 1000)
+            syncingSlider = false
+        }
+        timeLabel.text = format("%.2f / %.2f s", state.time, state.duration)
+        if (state.playing != (playButton.text == "暂停")) playButton.text = if (state.playing) "暂停" else "播放"
+
+        if (state.liveEpoch != appliedLiveEpoch) {
+            appliedLiveEpoch = state.liveEpoch
+            // Never fight the mouse: while a slider is held, the UI's value is the one being edited.
+            if (!state.draggingSliders) {
+                syncingSliders = true
+                controlX.show(state.editX)
+                controlY.show(state.editY)
+                controlZ.show(state.editZ)
+                syncingSliders = false
+            }
+        }
+
+        if (state.keyEpoch != appliedKeyEpoch) {
+            appliedKeyEpoch = state.keyEpoch
+            shownKeys = state.keySnapshot
+            keyModel.clear()
+            shownKeys.forEach { key ->
+                keyModel.addElement(
+                    format("%.2fs    X %.0f°   Y %.0f°   Z %.0f°", key.time, key.x, key.y, key.z)
+                )
+            }
+        }
+
+        if (!syncingDuration) {
+            val shown = (durationSpinner.value as Number).toFloat()
+            if (abs(shown - state.duration) > 0.02f) {
+                syncingDuration = true
+                durationSpinner.value = state.duration.toDouble()
+                syncingDuration = false
+            }
+        }
+
+        statusLabel.text = state.status
+    }
+
     private fun buildSidePanel(): JPanel {
         val panel = JPanel()
         panel.layout = BoxLayout(panel, BoxLayout.Y_AXIS)
         panel.border = BorderFactory.createEmptyBorder(10, 10, 10, 10)
-        panel.preferredSize = Dimension(300, 680)
 
         fun heading(text: String) = JLabel(text).apply {
             alignmentX = LEFT_ALIGNMENT
@@ -104,7 +195,10 @@ class EditorWindow(
             border = BorderFactory.createEmptyBorder(10, 0, 4, 0)
         }
 
-        fun row(component: JPanel) = component.apply { alignmentX = LEFT_ALIGNMENT }
+        fun hint(text: String) = JLabel(text).apply {
+            alignmentX = LEFT_ALIGNMENT
+            foreground = Color.GRAY
+        }
 
         panel.add(JLabel(session.modelName).apply {
             alignmentX = LEFT_ALIGNMENT
@@ -144,7 +238,7 @@ class EditorWindow(
         transport.add(playButton)
         transport.add(Box.createHorizontalStrut(6))
         transport.add(restart)
-        panel.add(row(transport))
+        panel.add(transport)
 
         slider.alignmentX = LEFT_ALIGNMENT
         slider.maximumSize = Dimension(Int.MAX_VALUE, 24)
@@ -161,7 +255,7 @@ class EditorWindow(
         panel.add(timeLabel)
 
         panel.add(heading("视角"))
-        val resetView = JButton("复位视角").apply {
+        panel.add(JButton("复位视角").apply {
             alignmentX = LEFT_ALIGNMENT
             addActionListener {
                 state.yawDeg = GlbEditorSession.DEFAULT_YAW
@@ -169,26 +263,99 @@ class EditorWindow(
                 state.distance = session.suggestedDistance()
                 state.targetY = session.suggestedTargetY()
             }
-        }
-        panel.add(resetView)
-        panel.add(JLabel("左键拖动旋转 · 滚轮缩放").apply {
-            alignmentX = LEFT_ALIGNMENT
-            foreground = Color.GRAY
         })
+        panel.add(hint("左键拖动旋转 · 滚轮缩放"))
 
         panel.add(heading("骨骼"))
         val tree = buildBoneTree()
-        val scroll = JScrollPane(tree).apply {
+        panel.add(JScrollPane(tree).apply {
             alignmentX = LEFT_ALIGNMENT
-            preferredSize = Dimension(280, 300)
-            maximumSize = Dimension(Int.MAX_VALUE, Int.MAX_VALUE)
-        }
-        panel.add(scroll)
+            // Short enough that the rotation controls below stay on screen next to the tree they edit.
+            preferredSize = Dimension(PANEL_WIDTH, 120)
+            maximumSize = Dimension(Int.MAX_VALUE, 120)
+        })
         boneLabel.alignmentX = LEFT_ALIGNMENT
         panel.add(boneLabel)
 
-        panel.add(Box.createVerticalGlue())
+        panel.add(heading("叠加旋转（关键帧）"))
+        panel.add(hint("拖滑条摆姿势，再点「添加关键帧」"))
+        panel.add(controlX.row)
+        panel.add(controlY.row)
+        panel.add(controlZ.row)
+
+        val keyButtons = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.X_AXIS)
+            alignmentX = LEFT_ALIGNMENT
+        }
+        keyButtons.add(JButton("添加关键帧").apply {
+            addActionListener {
+                if (state.selectedNode < 0) state.status = "先在骨骼树里选一根骨骼" else state.addKeyEpoch++
+            }
+        })
+        keyButtons.add(Box.createHorizontalStrut(6))
+        keyButtons.add(JButton("删除最近帧").apply {
+            addActionListener {
+                if (state.selectedNode < 0) state.status = "先在骨骼树里选一根骨骼" else state.removeKeyEpoch++
+            }
+        })
+        panel.add(keyButtons)
+
+        keyList.alignmentX = LEFT_ALIGNMENT
+        keyList.font = keyList.font.deriveFont(keyList.font.size2D - 1f)
+        keyList.addMouseListener(object : MouseAdapter() {
+            override fun mouseClicked(e: MouseEvent) {
+                if (e.clickCount != 2) return
+                val key = shownKeys.getOrNull(keyList.selectedIndex) ?: return
+                state.seekSeconds = key.time
+                state.playing = false
+                playButton.text = "播放"
+            }
+        })
+        panel.add(JScrollPane(keyList).apply {
+            alignmentX = LEFT_ALIGNMENT
+            preferredSize = Dimension(PANEL_WIDTH, 90)
+            maximumSize = Dimension(Int.MAX_VALUE, 90)
+        })
+        panel.add(hint("双击关键帧跳到该时间"))
+
+        // BoxLayout reports the summed preferred height; fixing only the width lets the scroll pane use it.
+        val preferred = panel.preferredSize
+        panel.preferredSize = Dimension(PANEL_WIDTH, preferred.height)
         return panel
+    }
+
+    /** Pinned under the viewport: the timeline length, the output file and the save trigger. */
+    private fun buildSaveBar(): JPanel {
+        val bar = JPanel(BorderLayout(12, 0)).apply {
+            border = BorderFactory.createEmptyBorder(6, 10, 6, 10)
+        }
+        val left = JPanel().apply {
+            layout = BoxLayout(this, BoxLayout.X_AXIS)
+            add(JLabel("时长(s) "))
+            durationSpinner.preferredSize = Dimension(80, 26)
+            durationSpinner.maximumSize = Dimension(80, 26)
+            durationSpinner.addChangeListener {
+                if (syncingDuration) return@addChangeListener
+                state.requestedDuration = (durationSpinner.value as Number).toFloat()
+                state.durationEpoch++
+            }
+            add(durationSpinner)
+            add(Box.createHorizontalStrut(12))
+            add(JLabel("输出 JSON "))
+            pathField.preferredSize = Dimension(340, 26)
+            add(pathField)
+            add(Box.createHorizontalStrut(8))
+            add(JButton("保存 JSON").apply {
+                addActionListener {
+                    state.savePath = pathField.text.trim()
+                    state.saveEpoch++
+                }
+            })
+        }
+        bar.add(left, BorderLayout.WEST)
+        statusLabel.foreground = Color(0x33, 0x66, 0x33)
+        bar.add(statusLabel, BorderLayout.CENTER)
+        return bar
     }
 
     private fun buildBoneTree(): JTree {
@@ -213,7 +380,10 @@ class EditorWindow(
             addTreeSelectionListener {
                 val node = lastSelectedPathComponent as? DefaultMutableTreeNode
                 val bone = (node?.userObject as? BoneNode)?.row
-                boneLabel.text = if (bone == null) "未选择骨骼" else "${bone.label}  #${bone.nodeIndex}"
+                val selectable = bone != null && bone.nodeIndex >= 0
+                state.selectedNode = if (selectable) bone!!.nodeIndex else -1
+                state.selectedBone = if (selectable) bone!!.label else ""
+                boneLabel.text = if (selectable) "${bone!!.label}  #${bone.nodeIndex}" else "未选择骨骼"
             }
         }
     }
@@ -221,6 +391,51 @@ class EditorWindow(
     private class BoneNode(val row: BoneRow) {
         override fun toString(): String =
             if (row.nodeIndex >= 0) "${row.label}  #${row.nodeIndex}" else row.label
+    }
+
+    /**
+     * One axis of the additive rotation. The three sliders all write into [EditorUiState.editDirty], which
+     * makes the GL thread hold this pose instead of re-sampling the track, until a key is added.
+     */
+    private inner class RotationControl(
+        axis: String,
+        private val write: (Float) -> Unit,
+    ) {
+        val slider = JSlider(-180, 180, 0)
+        val valueLabel = JLabel("0°")
+        val row: JPanel
+
+        init {
+            slider.maximumSize = Dimension(Int.MAX_VALUE, 24)
+            slider.addChangeListener {
+                if (syncingSliders) return@addChangeListener
+                write(slider.value.toFloat())
+                valueLabel.text = "${slider.value}°"
+                state.editDirty = true
+                state.draggingSliders = slider.valueIsAdjusting
+            }
+            valueLabel.horizontalAlignment = SwingConstants.RIGHT
+            valueLabel.preferredSize = Dimension(52, 20)
+            row = JPanel(BorderLayout(6, 0)).apply {
+                alignmentX = LEFT_ALIGNMENT
+                maximumSize = Dimension(Int.MAX_VALUE, 28)
+                add(JLabel(axis).apply { preferredSize = Dimension(14, 20) }, BorderLayout.WEST)
+                add(slider, BorderLayout.CENTER)
+                add(valueLabel, BorderLayout.EAST)
+            }
+        }
+
+        fun show(degrees: Float) {
+            slider.value = degrees.roundToInt().coerceIn(-180, 180)
+            valueLabel.text = "${slider.value}°"
+        }
+    }
+
+    private fun format(pattern: String, vararg values: Any): String =
+        String.format(Locale.ROOT, pattern, *values)
+
+    private companion object {
+        const val PANEL_WIDTH = 310
     }
 }
 
@@ -231,7 +446,7 @@ private class ViewportPanel(private val state: EditorUiState) : JPanel() {
 
     init {
         background = Color(0x1A, 0x1A, 0x20)
-        preferredSize = Dimension(660, 680)
+        preferredSize = Dimension(620, 720)
         addMouseListener(object : MouseAdapter() {
             override fun mousePressed(e: MouseEvent) {
                 lastX = e.x

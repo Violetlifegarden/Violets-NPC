@@ -26,6 +26,7 @@ import com.huashanlunjian.glbrender.tools.editor.GlbEditorSession.Companion.DEFA
  *
  * Usage:
  *   gradlew glbEditor -Pglb=run/models/arms.glb
+ *   gradlew glbEditor -Pglb=run/models/arms.glb -Pout=build/clips/wave.json
  *   gradlew glbEditor -Pglb=run/models/arms.glb -Pstrip=build/strip.png -Pclip=walk -Pframes=8
  *
  * `--strip` renders a contact sheet of one clip instead of opening the window, which is the fast
@@ -61,9 +62,12 @@ fun main(args: Array<String>) {
 
                 val strip = options["strip"]
                 if (!strip.isNullOrBlank()) {
-                    renderStrip(session, target, Path.of(strip), options["frames"]?.toIntOrNull() ?: 8, options["clip"])
+                    renderStrip(
+                        session, target, Path.of(strip),
+                        options["frames"]?.toIntOrNull() ?: 8, options["clip"],
+                    )
                 } else {
-                    runWindow(session, target, options["clip"])
+                    runWindow(session, target, options["clip"], options["out"])
                 }
             }.await()
         }
@@ -78,16 +82,18 @@ fun main(args: Array<String>) {
     System.exit(0)
 }
 
-private fun runWindow(session: GlbEditorSession, target: EditorTarget, requestedClip: String?) {
+private fun runWindow(session: GlbEditorSession, target: EditorTarget, requestedClip: String?, output: String?) {
     val initialClip = resolveClip(session, requestedClip)
     session.selectClip(initialClip)
 
     val ui = EditorUiState().apply {
         clipIndex = initialClip
         duration = session.duration
+        requestedDuration = session.duration
         distance = session.suggestedDistance()
         targetY = session.suggestedTargetY()
         playing = true
+        savePath = output ?: defaultDraftPath(session)
     }
     println("model       = ${session.modelPath}")
     println("nodes       = ${session.bones.size}, clips = ${session.animations.size}")
@@ -97,24 +103,103 @@ private fun runWindow(session: GlbEditorSession, target: EditorTarget, requested
 
     SwingUtilities.invokeAndWait { EditorWindow(session, ui) }
 
-    var appliedEpoch = 0
+    var appliedClipEpoch = 0
+    var appliedSelected = Int.MIN_VALUE
+    var appliedDurationEpoch = 0
+    var appliedAddKey = 0
+    var appliedRemoveKey = 0
+    var appliedSave = 0
+    var lastPublishedTime = Float.NaN
+    val euler = FloatArray(3)
+
     var lastNanos = System.nanoTime()
     while (ui.running) {
         val frameStart = System.nanoTime()
         val delta = ((frameStart - lastNanos) / 1e9f).coerceIn(0f, 0.1f)
         lastNanos = frameStart
 
-        if (ui.clipEpoch != appliedEpoch) {
+        if (ui.clipEpoch != appliedClipEpoch) {
             session.selectClip(ui.clipIndex)
-            appliedEpoch = ui.clipEpoch
+            appliedClipEpoch = ui.clipEpoch
+            lastPublishedTime = Float.NaN
         }
+        if (ui.durationEpoch != appliedDurationEpoch) {
+            session.setDuration(ui.requestedDuration)
+            appliedDurationEpoch = ui.durationEpoch
+            lastPublishedTime = Float.NaN
+        }
+        if (ui.addKeyEpoch != appliedAddKey) {
+            appliedAddKey = ui.addKeyEpoch
+            if (ui.selectedNode >= 0) {
+                session.addKey(ui.selectedNode, session.time, ui.editX, ui.editY, ui.editZ)
+                publishKeys(session, ui)
+                ui.status = "已在 %.2fs 记录关键帧".format(session.time)
+                // The key now carries the value, so the sampled track can drive the sliders again.
+                ui.editDirty = false
+                lastPublishedTime = Float.NaN
+            }
+        }
+        if (ui.removeKeyEpoch != appliedRemoveKey) {
+            appliedRemoveKey = ui.removeKeyEpoch
+            if (ui.selectedNode >= 0) {
+                ui.status = if (session.removeKeyNear(ui.selectedNode, session.time)) {
+                    "已删除 %.2fs 附近的关键帧".format(session.time)
+                } else {
+                    "该骨骼没有关键帧"
+                }
+                publishKeys(session, ui)
+                lastPublishedTime = Float.NaN
+            }
+        }
+        if (ui.saveEpoch != appliedSave) {
+            appliedSave = ui.saveEpoch
+            ui.status = try {
+                session.saveDraft(Path.of(ui.savePath))
+            } catch (error: Exception) {
+                "保存失败: ${error.message}"
+            }
+        }
+
         session.playing = ui.playing
         val seek = ui.seekSeconds
         if (seek >= 0f) {
             session.seek(seek)
             ui.seekSeconds = -1f
+            ui.editDirty = false
+            lastPublishedTime = Float.NaN
         }
+
+        // An uncommitted slider edit outranks the sampled track, so the pose follows the sliders until the
+        // value is committed as a key (or dropped by a seek or a bone switch).
+        if (ui.selectedNode >= 0 && ui.editDirty) {
+            session.setLiveRotation(ui.selectedNode, ui.editX, ui.editY, ui.editZ)
+        } else {
+            session.clearLiveRotation()
+        }
+
         session.advance(delta)
+
+        if (ui.selectedNode != appliedSelected) {
+            appliedSelected = ui.selectedNode
+            publishKeys(session, ui)
+            ui.editDirty = false
+            lastPublishedTime = Float.NaN
+        }
+        // Follow the play head with the sliders, but never overwrite a value the user is editing: an
+        // uncommitted slider edit holds the pose until it is committed as a key (or dropped by a seek).
+        val selected = ui.selectedNode
+        if (selected >= 0 && !ui.editDirty && !ui.draggingSliders &&
+            (lastPublishedTime.isNaN() || kotlin.math.abs(session.time - lastPublishedTime) > 1e-4f)
+        ) {
+            session.fillEffectiveEuler(selected, euler)
+            ui.editX = euler[0]
+            ui.editY = euler[1]
+            ui.editZ = euler[2]
+            ui.editDirty = false
+            ui.liveEpoch++
+            lastPublishedTime = session.time
+        }
+
         ui.time = session.time
         ui.duration = session.duration
 
@@ -128,6 +213,14 @@ private fun runWindow(session: GlbEditorSession, target: EditorTarget, requested
     }
     SwingUtilities.invokeAndWait { Window.getWindows().forEach { it.dispose() } }
 }
+
+private fun publishKeys(session: GlbEditorSession, ui: EditorUiState) {
+    ui.keySnapshot = if (ui.selectedNode >= 0) session.keysOf(ui.selectedNode) else emptyList()
+    ui.keyEpoch++
+}
+
+private fun defaultDraftPath(session: GlbEditorSession): String =
+    "build/clips/" + session.modelName.substringBeforeLast('.') + "-gesture.json"
 
 private fun renderStrip(
     session: GlbEditorSession,

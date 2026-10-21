@@ -152,6 +152,7 @@ tasks.register('glbEditor', JavaExec) {
     if (props['strip']) args '--strip=' + props['strip']
     if (props['frames']) args '--frames=' + props['frames']
     if (props['size']) args '--size=' + props['size']
+    if (props['out']) args '--out=' + props['out']
 }
 
 tasks.register('scriptSelfTest', JavaExec) {
