@@ -6,6 +6,7 @@ uniform sampler2D SamplerBaseColor;
 
 layout(std140) uniform VanillaData {
     vec4 BaseColor;
+    float AlphaCutoff;
 };
 
 in float sphericalVertexDistance;
@@ -23,12 +24,13 @@ void main() {
     if (color.a == 0.0) {
         discard;
     }
-#ifdef ALPHA_CUTOUT
-    if (color.a < ALPHA_CUTOUT) {
+    color *= vertexColor * BaseColor;
+    // glTF MASK: the tested alpha is the texture alpha times the base color factor.
+#ifdef ALPHA_MASK
+    if (color.a < AlphaCutoff) {
         discard;
     }
 #endif
-    color *= vertexColor * BaseColor;
     #ifndef NO_OVERLAY
     color.rgb = mix(overlayColor.rgb, color.rgb, overlayColor.a);
     #endif

@@ -16,6 +16,7 @@ layout(std140) uniform PbrData {
     float NormalScale;
     float OcclusionStrength;
     int Flags;
+    float AlphaCutoff;
 };
 
 in float sphericalVertexDistance;
@@ -87,12 +88,13 @@ void main() {
     if (color.a == 0.0) {
         discard;
     }
-#ifdef ALPHA_CUTOUT
-    if (color.a < ALPHA_CUTOUT) {
+    color *= vertexColor * BaseColor;
+    // glTF MASK: the tested alpha is the texture alpha times the base color factor.
+#ifdef ALPHA_MASK
+    if (color.a < AlphaCutoff) {
         discard;
     }
 #endif
-    color *= vertexColor * BaseColor;
 
     vec4 mrSample = texture(SamplerMetallicRoughness, texCoord0);
     float metallic = clamp(mrSample.b * MetallicFactor, 0.0, 1.0);

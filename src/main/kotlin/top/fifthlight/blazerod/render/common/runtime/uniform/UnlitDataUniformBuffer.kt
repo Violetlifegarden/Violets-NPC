@@ -13,5 +13,8 @@ object UnlitDataUniformBuffer : UniformBuffer<UnlitDataUniformBuffer, UnlitDataU
         override val strategy: LayoutStrategy
             get() = LayoutStrategy.Std140LayoutStrategy
         var baseColor by rgba()
+
+        /** glTF `alphaCutoff`, read only by the ALPHA_MASK shader variant. */
+        var alphaCutoff by float()
     }
 }

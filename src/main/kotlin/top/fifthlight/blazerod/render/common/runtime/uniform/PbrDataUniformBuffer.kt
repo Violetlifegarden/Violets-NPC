@@ -24,6 +24,9 @@ object PbrDataUniformBuffer : UniformBuffer<PbrDataUniformBuffer, PbrDataUniform
         /** Bit 0: a tangent-space normal map with a real sampler is bound. */
         var flags by int()
 
+        /** glTF `alphaCutoff`, read only by the ALPHA_MASK shader variant. */
+        var alphaCutoff by float()
+
         val FLAG_NORMAL_TEXTURE = 1
     }
 }

@@ -57,6 +57,7 @@ class VertexShaderTransformRenderer private constructor() :
             instanced: Boolean = false,
             morphed: Boolean = false,
             blended: Boolean = false,
+            masked: Boolean = false,
         ) : this(Unit.run {
             var item = BitmapItem()
             if (doubleSided) {
@@ -74,6 +75,9 @@ class VertexShaderTransformRenderer private constructor() :
             if (blended) {
                 item += ELEMENT_BLENDED
             }
+            if (masked) {
+                item += ELEMENT_MASKED
+            }
             item
         })
 
@@ -83,6 +87,7 @@ class VertexShaderTransformRenderer private constructor() :
             instanced = instanced,
             morphed = material.morphed,
             blended = material.alphaMode == AlphaMode.BLEND,
+            masked = material.alphaMode == AlphaMode.MASK,
         )
 
         val doubleSided
@@ -95,6 +100,8 @@ class VertexShaderTransformRenderer private constructor() :
             get() = ELEMENT_MORPHED in bitmap
         val blended
             get() = ELEMENT_BLENDED in bitmap
+        val masked
+            get() = ELEMENT_MASKED in bitmap
 
         fun nameSuffix() = buildString {
             if (doubleSided) {
@@ -114,6 +121,9 @@ class VertexShaderTransformRenderer private constructor() :
             if (blended) {
                 append("_blend")
             }
+            if (masked) {
+                append("_mask")
+            }
         }
 
         companion object {
@@ -122,6 +132,7 @@ class VertexShaderTransformRenderer private constructor() :
             val ELEMENT_INSTANCED = BitmapItem.Element.of(2)
             val ELEMENT_MORPHED = BitmapItem.Element.of(3)
             val ELEMENT_BLENDED = BitmapItem.Element.of(4)
+            val ELEMENT_MASKED = BitmapItem.Element.of(5)
         }
 
         inline operator fun plus(element: BitmapItem.Element) =
@@ -135,7 +146,7 @@ class VertexShaderTransformRenderer private constructor() :
 
         override fun toString(): String {
             return "PipelineInfo(doubleSided=$doubleSided, skinned=$skinned, instanced=$instanced, " +
-                    "morphed=$morphed, blended=$blended)"
+                    "morphed=$morphed, blended=$blended, masked=$masked)"
         }
     }
 
@@ -210,6 +221,11 @@ class VertexShaderTransformRenderer private constructor() :
                         withShaderDefine("INSTANCED")
                     }
                     withVertexFormat(material.vertexFormat)
+                    // glTF MASK: fragment shader discards below the material's alpha cutout. The cutoff itself is a
+                    // uniform, so every cutoff value shares one pipeline (and its shader) per material descriptor.
+                    if (pipelineInfo.masked) {
+                        withShaderDefine("ALPHA_MASK")
+                    }
 
                     when (material) {
                         is RenderMaterial.Pbr -> {
@@ -410,18 +426,21 @@ class VertexShaderTransformRenderer private constructor() :
                         } else {
                             0
                         }
+                        alphaCutoff = material.alphaCutoff
                     }
                 }
 
                 is RenderMaterial.Unlit -> {
                     unlitData = UnlitDataUniformBuffer.write {
                         baseColor = material.baseColor * task.tint
+                        alphaCutoff = material.alphaCutoff
                     }
                 }
 
                 is RenderMaterial.Vanilla -> {
                     vanillaData = VanillaDataUniformBuffer.write {
                         baseColor = material.baseColor * task.tint
+                        alphaCutoff = material.alphaCutoff
                     }
                 }
             }
@@ -628,18 +647,21 @@ class VertexShaderTransformRenderer private constructor() :
                         } else {
                             0
                         }
+                        alphaCutoff = material.alphaCutoff
                     }
                 }
 
                 is RenderMaterial.Unlit -> {
                     unlitData = UnlitDataUniformBuffer.write {
                         baseColor = material.baseColor
+                        alphaCutoff = material.alphaCutoff
                     }
                 }
 
                 is RenderMaterial.Vanilla -> {
                     vanillaData = VanillaDataUniformBuffer.write {
                         baseColor = material.baseColor
+                        alphaCutoff = material.alphaCutoff
                     }
                 }
             }
