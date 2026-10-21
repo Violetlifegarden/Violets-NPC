@@ -60,7 +60,7 @@ function damaged(event) {
 // Closures capture the NPC of the event that scheduled them, so each actor gets its own part:
 // function init(event) {
 //     var npc = event.getNpc();
-//     stage.after(40, function () { npc.playClip("Wave", "once"); });
+//     stage.after(40, function () { npc.playClip("dance", "once"); });   // 片段名必须存在于模型
 //     stage.after(60, function () { npc.walkTo(0, 64, 0); });
 // }
 // A callback that throws is dropped and stops the script, like a failing event handler.

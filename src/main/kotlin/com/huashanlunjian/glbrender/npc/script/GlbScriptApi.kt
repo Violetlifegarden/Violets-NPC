@@ -110,6 +110,9 @@ class GlbScriptNpc(private val npc: GlbNpc) {
     /**
      * Forces a clip by name (case-insensitive) with an explicit loop [mode]: `"loop"` (default) or `"once"`, which
      * stops on the last frame until the script picks another clip or clears it. Unknown modes mean `"loop"`.
+     *
+     * Every call starts the clip from the beginning, so re-playing a finished one-shot or restarting a loop works.
+     * Unknown clip names fall back to the automatic state machine and are reported once with the available names.
      */
     fun playClip(name: String, mode: String) {
         val key = mode.trim().lowercase()
@@ -191,6 +194,10 @@ class GlbScriptNpc(private val npc: GlbNpc) {
         if (npc.level().isClientSide) return
         npc.config.clip = name.trim()
         npc.config.clipMode = mode
+        // Rewind explicitly: writing the same name twice is a no-op to the synced config, but a beat sheet calling
+        // playClip again means "play it again". The epoch is what makes every client seek, exactly once.
+        npc.config.clipPhase = 0f
+        npc.config.clipEpoch = npc.config.clipEpoch + 1
     }
 
     // ---- Timers (layer 2) ----

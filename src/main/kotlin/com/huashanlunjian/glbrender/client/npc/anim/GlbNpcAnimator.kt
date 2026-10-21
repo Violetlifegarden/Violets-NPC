@@ -1,5 +1,8 @@
 package com.huashanlunjian.glbrender.client.npc.anim
 
+import com.mojang.logging.LogUtils
+import net.minecraft.client.Minecraft
+import net.minecraft.network.chat.Component
 import net.minecraft.util.Mth
 import net.minecraft.world.entity.EntityType
 import net.minecraft.world.entity.HumanoidArm
@@ -55,6 +58,9 @@ class NpcAnimRuntime {
     /** Last forced-clip seek epoch applied; [Int.MIN_VALUE] means "never applied" (so the first one is). */
     internal var clipEpochSeen: Int = Int.MIN_VALUE
 
+    /** Last missing-clip complaint reported for this entity, so a bad clip name warns once instead of every frame. */
+    internal var clipWarned: String? = null
+
     /** Id of the table row the base clip came from; preview playback has none. Drives one-shot completion. */
     internal var baseStateId: String? = null
 
@@ -83,6 +89,7 @@ class NpcAnimRuntime {
         baseState = null
         baseStateId = null
         clipEpochSeen = Int.MIN_VALUE
+        clipWarned = null
         fadeItem = null
         fadeState = null
         suppressedOneShot = null
@@ -113,6 +120,8 @@ class NpcAnimRuntime {
  * (CesiumMan) still animates every state instead of going static.
  */
 object GlbNpcAnimator {
+
+    private val LOGGER = LogUtils.getLogger()
 
     /** Swing overlay candidates, matched strictly (no first-clip fallback: a rig without a swing clip gets no overlay). */
     private val SWING_CLIP_KEYS = listOf("swing", "punch", "attack", "hit")
@@ -180,6 +189,9 @@ object GlbNpcAnimator {
 
         val ctx = frameCtx(entity, gameTick, partialTick)
         val previewClip = forced?.let { resolvePreviewClip(clips, it.name) }
+        // A scripted/editor clip name that the model does not ship used to fall back to the locomotion table silently,
+        // which reads as "playClip did nothing". Say so once, with the names that would have worked.
+        if (forced != null && previewClip == null) reportMissingClip(runtime, entity, forced.name, clips)
         latchFinishedOneShot(runtime)
         val auto = if (previewClip == null) selectState(runtime, table, ctx, clips) else null
         val clip: AnimationItemImpl
@@ -461,6 +473,36 @@ object GlbNpcAnimator {
     private fun resolvePreviewClip(clips: List<AnimationItemImpl>, forcedName: String): AnimationItemImpl? {
         if (forcedName.isEmpty()) return null
         return clips.firstOrNull { (it.name ?: "").equals(forcedName, ignoreCase = true) }
+    }
+
+    /**
+     * Tells the author that a scripted/editor clip name is not on this model, listing the names that are. Once per
+     * entity per name: the animator runs every frame and a scene can hold a bad name for minutes.
+     */
+    internal fun reportMissingClip(
+        runtime: NpcAnimRuntime,
+        entity: LivingEntity,
+        name: String,
+        clips: List<AnimationItemImpl>,
+    ) {
+        val key = name + "|" + clips.size
+        if (runtime.clipWarned == key) return
+        runtime.clipWarned = key
+        report(entity, "clip \"$name\" not found (model clips: ${clips.joinToString(", ") { it.name ?: "?" }})")
+    }
+
+    /** Same as [reportMissingClip] for a model that shipped no clips at all, where `animate` is skipped entirely. */
+    internal fun reportNoClips(runtime: NpcAnimRuntime, entity: LivingEntity, name: String, modelId: String) {
+        val key = name + "|none|" + modelId
+        if (runtime.clipWarned == key) return
+        runtime.clipWarned = key
+        report(entity, "clip \"$name\" ignored: model $modelId has no animation clips")
+    }
+
+    private fun report(entity: LivingEntity, message: String) {
+        LOGGER.warn("glbrender: npc {}: {}", entity.uuid.toString().take(8), message)
+        // A line only in the log reads as "playClip did nothing" in game, so the author standing there gets it too.
+        Minecraft.getInstance().player?.displayClientMessage(Component.literal("[glbrender] $message"), false)
     }
 
     /**

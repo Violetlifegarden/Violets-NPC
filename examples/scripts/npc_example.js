@@ -11,6 +11,8 @@
 //                      动作：walkTo(x,y,z[,speed]) / walkToPlayer(player[,speed]) / followPlayer(player[,speed])
 //                            stopMoving / releaseMovement / isMoving / lookAt(x,y,z) / lookAtPlayer(player)
 //                            teleport(x,y,z) / playClip(name[,mode]) / clearClip
+//                            片段名必须是模型里真实存在的 clip（不区分大小写）；写错会回退到自动状态机，
+//                            并在游戏内/日志提示一次可用清单。看清单：AI 页 Animation 控件循环，或 Display·Model Preview。
 //                            setClipSpeed(speed) / syncClip(phase)
 //                      外观：setVisible(bool) / setTint(0xRRGGBB) / clearTint / setGlow(bool)
 //                            setShading("pbr"|"vanilla"|"unlit") / setScale(n) / clearScale
@@ -48,7 +50,7 @@ function interact(event) {
 // function interact(event) {
 //     var npc = event.getNpc();
 //     var player = event.getPlayer();
-//     npc.playClip("Wave");                                  // 强制一个动画片段（名字不区分大小写）
+//     npc.playClip("dance");                                 // 强制一个动画片段（arms.glb: attack/dance/idle/walk/run/…）
 //     npc.walkToPlayer(player);                              // 走到玩家那里（默认速度 1.0）
 //     // npc.walkTo(player.getX(), player.getY(), player.getZ(), 1.5); // 或显式坐标 + 速度
 //     // npc.lookAt(npc.getX(), npc.getY() + 1.6, npc.getZ() + 5);
@@ -68,7 +70,7 @@ function interact(event) {
 //     var npc = event.getNpc();
 //     if (event.getAttackerName() === null) return;          // 摔落/火焰等环境伤害没有攻击者
 //     npc.say("好痛！(" + event.getAmount() + " / " + npc.getHealth() + ")");
-//     npc.playClip("Hit");
+//     npc.playClip("attack");
 // }
 //
 // function death(event) {
@@ -93,7 +95,7 @@ function interact(event) {
 //       setClipSpeed(0.5) 半速；syncClip(0.25) 让多个 NPC 跳到同一段动作的 25% 处（开场齐舞）。
 // function init(event) {
 //     var npc = event.getNpc();
-//     npc.playClip("Dance", "once");
+//     npc.playClip("dance", "once");
 //     npc.setClipSpeed(1.5);
 //     // npc.syncClip(0);                                  // 0..1，按片段长度取相位
 //     // npc.clearClip();                                  // 回到自动的走路/待机状态机
@@ -112,7 +114,7 @@ function interact(event) {
 // 时间线示例：stage 每服务器 tick 推进一次（20 tick = 1 秒），脚本停用/重载时自动清空。
 // function interact(event) {
 //     var npc = event.getNpc();
-//     npc.playClip("Dance", "once");
+//     npc.playClip("dance", "once");
 //     stage.after(20, function () { npc.setTint(0xFF8000); });
 //     stage.after(40, function () { npc.say("一拍完了"); });
 //     stage.every(20, function () { if (npc.isAlive()) npc.say("……"); });

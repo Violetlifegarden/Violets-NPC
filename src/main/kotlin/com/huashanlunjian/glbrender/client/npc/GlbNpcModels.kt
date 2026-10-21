@@ -133,6 +133,9 @@ object GlbNpcModels {
                     entry.anim, entity, instance, clips,
                     GlbModelRegistry.animationTable, gameTick, partialTick, forced,
                 )
+            } else if (clips != null && entity.config.clip.isNotEmpty()) {
+                // A model without clips never reaches the animator, so its forced-clip warning happens here.
+                GlbNpcAnimator.reportNoClips(entry.anim, entity, entity.config.clip, modelId)
             }
             instance.updateRenderData(partialTick)
 
