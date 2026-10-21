@@ -103,6 +103,18 @@ interface GlbEditorContext {
     /** Open one Advanced sub-screen ([ADVANCED_*]); returns to a rebuilt editor on close. */
     fun openAdvancedSub(section: Int)
 
+    /** The NPC's own script source (JavaScript; empty = none). Runs in addition to the world scripts. */
+    var scriptSource: String
+
+    /** Whether the NPC's own script runs. */
+    var scriptEnabled: Boolean
+
+    /** Commit [scriptSource] and [scriptEnabled] to the server (one SetScriptPacket). */
+    fun applyScript()
+
+    /** Open the script page; returns to a rebuilt editor on close. */
+    fun openScriptSub()
+
     /** Open one Global world-manager sub-screen ([GLOBAL_*]); returns to a rebuilt editor on close. */
     fun openGlobalSub(section: Int)
 

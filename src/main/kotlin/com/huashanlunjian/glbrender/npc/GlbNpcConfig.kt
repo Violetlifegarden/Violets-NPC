@@ -208,6 +208,22 @@ class GlbNpcConfig(private val npc: GlbNpc) {
     }
 
     /**
+     * The NPC's own script source (JavaScript), edited on the Advanced·Script page and run server-side by
+     * [com.huashanlunjian.glbrender.npc.script.GlbNpcScripts] in preference to the shared `config/glbrender/scripts`
+     * files. Empty means "no script of my own". Synced so the editor sees the same text on any client; capped at
+     * [MAX_SCRIPT_CHARS] because the synced-data string serializer rejects payloads over 32 KiB and a single CJK
+     * character costs three bytes on the wire.
+     */
+    var scriptSource: String
+        get() = npc.entityData.get(DATA_SCRIPT_SOURCE)
+        set(value) = npc.entityData.set(DATA_SCRIPT_SOURCE, value.take(MAX_SCRIPT_CHARS))
+
+    /** Whether [scriptSource] runs. Separate from the text so a broken script can be parked without deleting it. */
+    var scriptEnabled: Boolean
+        get() = npc.entityData.get(DATA_SCRIPT_ENABLED)
+        set(value) = npc.entityData.set(DATA_SCRIPT_ENABLED, value)
+
+    /**
      * The Stats-tab block as one synced compound (see [GlbNpcStats]). Reads are cached by tag identity so the gameplay
      * hooks can call this every tick without re-parsing the tag; the returned instance is the live cached object, so
      * write changes through this property (`config.stats = config.stats.copyStats().also { … }`), not by mutating it.
@@ -259,6 +275,8 @@ class GlbNpcConfig(private val npc: GlbNpc) {
         tag.putString(KEY_CLIP, clip)
         tag.putInt(KEY_MATERIAL_MODE, materialMode)
         tag.putString(KEY_DROP_CHANCES, dropChances)
+        tag.putString(KEY_SCRIPT_SOURCE, scriptSource)
+        tag.putBoolean(KEY_SCRIPT_ENABLED, scriptEnabled)
         tag.put(KEY_STATS, stats.toTag())
         tag.put(KEY_AI, ai.toTag())
         tag.put(KEY_ADVANCED, advanced.toTag())
@@ -289,6 +307,8 @@ class GlbNpcConfig(private val npc: GlbNpc) {
             else -> MATERIAL_PBR
         }
         dropChances = if (tag.contains(KEY_DROP_CHANCES)) tag.getString(KEY_DROP_CHANCES) else DEFAULT_DROP_CHANCES
+        if (tag.contains(KEY_SCRIPT_SOURCE)) scriptSource = tag.getString(KEY_SCRIPT_SOURCE)
+        if (tag.contains(KEY_SCRIPT_ENABLED)) scriptEnabled = tag.getBoolean(KEY_SCRIPT_ENABLED)
         if (tag.contains(KEY_STATS)) stats = GlbNpcStats.fromTag(tag.getCompound(KEY_STATS)).coerced()
         if (tag.contains(KEY_AI)) ai = GlbNpcAi.fromTag(tag.getCompound(KEY_AI)).coerced()
         if (tag.contains(KEY_ADVANCED)) advanced = GlbNpcAdvanced.fromTag(tag.getCompound(KEY_ADVANCED)).coerced()
@@ -329,6 +349,10 @@ class GlbNpcConfig(private val npc: GlbNpc) {
             SynchedEntityData.defineId(GlbNpc::class.java, EntityDataSerializers.INT)
         private val DATA_DROP_CHANCES: EntityDataAccessor<String> =
             SynchedEntityData.defineId(GlbNpc::class.java, EntityDataSerializers.STRING)
+        private val DATA_SCRIPT_SOURCE: EntityDataAccessor<String> =
+            SynchedEntityData.defineId(GlbNpc::class.java, EntityDataSerializers.STRING)
+        private val DATA_SCRIPT_ENABLED: EntityDataAccessor<Boolean> =
+            SynchedEntityData.defineId(GlbNpc::class.java, EntityDataSerializers.BOOLEAN)
         private val DATA_STATS: EntityDataAccessor<CompoundTag> =
             SynchedEntityData.defineId(GlbNpc::class.java, EntityDataSerializers.COMPOUND_TAG)
         private val DATA_AI: EntityDataAccessor<CompoundTag> =
@@ -353,6 +377,8 @@ class GlbNpcConfig(private val npc: GlbNpc) {
         private const val KEY_CLIP = "GlbClip"
         private const val KEY_MATERIAL_MODE = "GlbMaterialMode"
         private const val KEY_DROP_CHANCES = "GlbDropChances"
+        private const val KEY_SCRIPT_SOURCE = "GlbScriptSource"
+        private const val KEY_SCRIPT_ENABLED = "GlbScriptEnabled"
         private const val KEY_STATS = "GlbStats"
         private const val KEY_AI = "GlbAi"
         private const val KEY_ADVANCED = "GlbAdvanced"
@@ -382,6 +408,12 @@ class GlbNpcConfig(private val npc: GlbNpc) {
 
         /** CustomNPC's drop-chance default and upper bound: a filled loot slot drops on every death. */
         const val DEFAULT_DROP_CHANCE = 100.0f
+
+        /**
+         * Character cap for [scriptSource]. The sync serializer's limit is 32 KiB *bytes* per string, so this leaves
+         * headroom for three-byte CJK characters (8000 × 3 = 24 KB) and the packet's own `writeUtf` cap.
+         */
+        const val MAX_SCRIPT_CHARS = 8000
 
         /** Canonical all-default drop-chance string (one entry per loot slot). */
         val DEFAULT_DROP_CHANCES: String =
@@ -444,6 +476,8 @@ class GlbNpcConfig(private val npc: GlbNpc) {
             builder.define(DATA_CLIP, "")
             builder.define(DATA_MATERIAL_MODE, MATERIAL_PBR)
             builder.define(DATA_DROP_CHANCES, DEFAULT_DROP_CHANCES)
+            builder.define(DATA_SCRIPT_SOURCE, "")
+            builder.define(DATA_SCRIPT_ENABLED, false)
             builder.define(DATA_STATS, GlbNpcStats().toTag())
             builder.define(DATA_AI, GlbNpcAi().toTag())
             builder.define(DATA_ADVANCED, GlbNpcAdvanced().toTag())

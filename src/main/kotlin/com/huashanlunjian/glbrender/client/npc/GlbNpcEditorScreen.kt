@@ -13,6 +13,7 @@ import com.huashanlunjian.glbrender.client.npc.editor.GlbLinkedNpcSubScreen
 import com.huashanlunjian.glbrender.client.npc.editor.GlbMarksSubScreen
 import com.huashanlunjian.glbrender.client.npc.editor.GlbMovementSubScreen
 import com.huashanlunjian.glbrender.client.npc.editor.GlbNpcDialogsSubScreen
+import com.huashanlunjian.glbrender.client.npc.editor.GlbScriptSubScreen
 import com.huashanlunjian.glbrender.client.npc.editor.GlbSoundsSubScreen
 import com.huashanlunjian.glbrender.client.npc.editor.GlbStatsSubScreen
 import com.huashanlunjian.glbrender.client.npc.editor.GlbStatsTab
@@ -33,6 +34,7 @@ import com.huashanlunjian.glbrender.npc.net.SetAdvancedPacket
 import com.huashanlunjian.glbrender.npc.net.SetAiPacket
 import com.huashanlunjian.glbrender.npc.net.SetConfigPacket
 import com.huashanlunjian.glbrender.npc.net.SetModelPacket
+import com.huashanlunjian.glbrender.npc.net.SetScriptPacket
 import com.huashanlunjian.glbrender.npc.net.SetStatsPacket
 import net.minecraft.client.gui.Font
 import net.minecraft.client.gui.GuiGraphics
@@ -92,6 +94,8 @@ class GlbNpcEditorScreen(
     override var dialogs: String = menu.npc?.config?.dialogs ?: ""
     override var clip: String = menu.npc?.config?.clip ?: ""
     override var dropChances: String = menu.npc?.config?.dropChances ?: GlbNpcConfig.DEFAULT_DROP_CHANCES
+    override var scriptSource: String = menu.npc?.config?.scriptSource ?: ""
+    override var scriptEnabled: Boolean = menu.npc?.config?.scriptEnabled ?: false
     override var displayName: String = menu.npc?.customName?.string ?: ""
 
     /**
@@ -150,6 +154,8 @@ class GlbNpcEditorScreen(
         dialogs = config?.dialogs ?: ""
         clip = config?.clip ?: ""
         dropChances = config?.dropChances ?: GlbNpcConfig.DEFAULT_DROP_CHANCES
+        scriptSource = config?.scriptSource ?: ""
+        scriptEnabled = config?.scriptEnabled ?: false
     }
 
     override fun init() {
@@ -261,6 +267,35 @@ class GlbNpcEditorScreen(
     override fun applyAdvanced() {
         val id = npcId ?: return
         PacketDistributor.sendToServer(SetAdvancedPacket(id, advanced.copyAdvanced()))
+    }
+
+    override fun applyScript() {
+        val id = npcId ?: return
+        PacketDistributor.sendToServer(SetScriptPacket(id, scriptSource, scriptEnabled))
+    }
+
+    override fun openScriptSub() {
+        keepMenuOnClose = true
+        val screen = GlbScriptSubScreen(
+            scriptSource,
+            scriptEnabled,
+            { source, enabled ->
+                scriptSource = source
+                scriptEnabled = enabled
+                applyScript()
+            },
+        ) {
+            if (menu.npc?.isRemoved == false) {
+                // Hand the just-edited script back so the rebuilt editor does not briefly show the pre-echo text.
+                GlbNpcEditorScreen(menu, editorInventory, title, stats, ai, wander, advanced).also {
+                    it.scriptSource = scriptSource
+                    it.scriptEnabled = scriptEnabled
+                }
+            } else {
+                null
+            }
+        }
+        minecraft?.setScreen(screen)
     }
 
     override fun openAdvancedSub(section: Int) {

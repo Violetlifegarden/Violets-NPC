@@ -6,6 +6,7 @@ import com.huashanlunjian.glbrender.npc.GlbNpcAdvanced
 import com.huashanlunjian.glbrender.npc.GlbNpcAi
 import com.huashanlunjian.glbrender.npc.GlbNpcConfig
 import com.huashanlunjian.glbrender.npc.GlbNpcStats
+import com.huashanlunjian.glbrender.npc.script.GlbNpcScripts
 import com.mojang.logging.LogUtils
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.network.RegistryFriendlyByteBuf
@@ -312,6 +313,49 @@ data class SetAdvancedPacket(val entityId: Int, val advanced: GlbNpcAdvanced) : 
     }
 }
 
+/**
+ * Replaces an NPC's own script ([GlbNpcConfig.scriptSource] + [GlbNpcConfig.scriptEnabled]). The server stores it and
+ * asks [com.huashanlunjian.glbrender.npc.script.GlbNpcScripts] to drop the NPC's cached host, so the new text is
+ * evaluated on the next event instead of carrying the old engine state. Text is capped at the config's character
+ * limit on arrival; the wire cap is wider so a non-ASCII script is never rejected by the byte limit.
+ */
+data class SetScriptPacket(val entityId: Int, val source: String, val enabled: Boolean) : CustomPacketPayload {
+    override fun type(): CustomPacketPayload.Type<out CustomPacketPayload> = TYPE
+
+    companion object {
+        val TYPE: CustomPacketPayload.Type<SetScriptPacket> =
+            CustomPacketPayload.Type(ResourceLocation.fromNamespaceAndPath("glbrender", "set_script"))
+
+        val STREAM_CODEC: StreamCodec<RegistryFriendlyByteBuf, SetScriptPacket> = StreamCodec.of(
+            { buf, packet ->
+                buf.writeVarInt(packet.entityId)
+                buf.writeUtf(packet.source, MAX_SCRIPT_BYTES)
+                buf.writeBoolean(packet.enabled)
+            },
+            { buf ->
+                SetScriptPacket(buf.readVarInt(), buf.readUtf(MAX_SCRIPT_BYTES), buf.readBoolean())
+            },
+        )
+
+        fun handle(packet: SetScriptPacket, context: IPayloadContext) {
+            context.enqueueWork {
+                val player = context.player() as? ServerPlayer ?: return@enqueueWork
+                val npc = player.level().getEntity(packet.entityId) as? GlbNpc ?: return@enqueueWork
+                if (!GlbNpcEditing.canEdit(player, npc)) {
+                    LOGGER.warn("glbrender: rejected set_script for {} from {} (no editing session)", packet.entityId, player.name)
+                    return@enqueueWork
+                }
+                npc.config.scriptSource = packet.source
+                npc.config.scriptEnabled = packet.enabled
+                GlbNpcScripts.onConfigChanged(npc)
+            }
+        }
+
+        /** `writeUtf` caps bytes, not chars: 8k chars of CJK is ~24 KB, so 30 KB is a safe ceiling. */
+        private const val MAX_SCRIPT_BYTES = 30000
+    }
+}
+
 /** Registers the payloads on the mod bus. Called from [com.huashanlunjian.glbrender.GlbRenderContent.register] (both dists). */
 object GlbRenderNetwork {
     fun register(bus: IEventBus) {
@@ -334,6 +378,9 @@ object GlbRenderNetwork {
                 }
                 registrar.playToServer(SetAdvancedPacket.TYPE, SetAdvancedPacket.STREAM_CODEC) { packet, context ->
                     SetAdvancedPacket.handle(packet, context)
+                }
+                registrar.playToServer(SetScriptPacket.TYPE, SetScriptPacket.STREAM_CODEC) { packet, context ->
+                    SetScriptPacket.handle(packet, context)
                 }
                 // World-level tables: the snapshot is server->client; section replacements are op-gated client->server.
                 registrar.playToClient(SyncWorldDataPacket.TYPE, SyncWorldDataPacket.STREAM_CODEC) { packet, context ->

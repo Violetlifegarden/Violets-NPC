@@ -2,9 +2,9 @@ package com.huashanlunjian.glbrender.client.npc.editor
 
 /**
  * Advanced tab — the CustomNPC `GuiNpcAdvanced` surface: the role/job steppers (still placeholders; those systems need
- * controllers we do not have) and the two-column sub-screen launchers. Lines, Sounds, Marks, Factions, Dialogs and
- * Linked NPC are real: they open sub-screens over [GlbEditorContext.advanced] and commit SetAdvancedPacket. Day/Night
- * and Scenes stay placeholders.
+ * controllers we do not have) and the two-column sub-screen launchers. Lines, Sounds, Marks, Factions, Dialogs, Linked
+ * NPC and Script are real: they open sub-screens over [GlbEditorContext.advanced] (or the per-NPC script) and commit
+ * SetAdvancedPacket / SetScriptPacket. Day/Night stays a placeholder.
  */
 class GlbAdvancedTab(ctx: GlbEditorContext) : GlbEditorTab(ctx) {
     override val title = "Advanced"
@@ -28,7 +28,7 @@ class GlbAdvancedTab(ctx: GlbEditorContext) : GlbEditorTab(ctx) {
         stubButton(15, y, 190, "Day/Night")
         button(208, y, 190, "Linked NPC") { ctx.openAdvancedSub(GlbEditorContext.ADVANCED_LINKED) }
         y += 22
-        stubButton(15, y, 190, "Scenes")
+        button(15, y, 190, "Script") { ctx.openScriptSub() }
         button(208, y, 190, "Marks") { ctx.openAdvancedSub(GlbEditorContext.ADVANCED_MARKS) }
     }
 }
