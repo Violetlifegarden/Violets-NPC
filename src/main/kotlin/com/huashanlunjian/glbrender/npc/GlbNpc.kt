@@ -1,6 +1,7 @@
 package com.huashanlunjian.glbrender.npc
 
 import com.huashanlunjian.glbrender.npc.net.GlbNpcEditing
+import com.huashanlunjian.glbrender.npc.script.GlbNpcScripts
 import net.minecraft.core.BlockPos
 import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.nbt.CompoundTag
@@ -144,6 +145,7 @@ class GlbNpc(type: EntityType<out PathfinderMob>, level: Level) : PathfinderMob(
         refreshWaterMalus()
         tickRegen()
         tickLines()
+        GlbNpcScripts.tick(this)
     }
 
     /**
@@ -658,6 +660,7 @@ class GlbNpc(type: EntityType<out PathfinderMob>, level: Level) : PathfinderMob(
         // Plain right-click: say the interact line (server-side; the text is sent to the interacting player) and talk.
         if (!level().isClientSide) {
             sayLine(GlbNpcAdvanced.LINE_INTERACT, player)
+            GlbNpcScripts.interact(this, player)
         }
         // The dialog lines and the bound world-dialog ids are already synced, so the client opens its screen with no
         // server round trip. Bound dialogs take precedence over the inline lines, like CNPC's option slots.

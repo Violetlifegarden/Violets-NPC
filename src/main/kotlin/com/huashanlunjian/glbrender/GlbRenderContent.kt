@@ -4,8 +4,11 @@ import com.huashanlunjian.glbrender.npc.GlbModels
 import com.huashanlunjian.glbrender.npc.GlbNpc
 import com.huashanlunjian.glbrender.npc.GlbNpcMenu
 import com.huashanlunjian.glbrender.npc.net.GlbRenderNetwork
+import com.huashanlunjian.glbrender.npc.script.GlbNpcScripts
 import com.huashanlunjian.glbrender.npc.world.GlbNpcWorldEvents
+import net.minecraft.commands.Commands
 import net.minecraft.core.registries.Registries
+import net.minecraft.network.chat.Component
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.entity.EntityType
 import net.minecraft.world.entity.MobCategory
@@ -16,8 +19,10 @@ import net.neoforged.bus.api.IEventBus
 import net.neoforged.neoforge.common.DeferredSpawnEggItem
 import net.neoforged.neoforge.common.NeoForge
 import net.neoforged.neoforge.common.extensions.IMenuTypeExtension
+import net.neoforged.neoforge.event.RegisterCommandsEvent
 import net.neoforged.neoforge.event.entity.EntityAttributeCreationEvent
 import net.neoforged.neoforge.event.entity.player.PlayerEvent
+import net.neoforged.neoforge.event.server.ServerStartedEvent
 import net.neoforged.neoforge.registries.DeferredHolder
 import net.neoforged.neoforge.registries.DeferredRegister
 import java.util.function.Consumer
@@ -80,6 +85,35 @@ object GlbRenderContent {
             EventPriority.NORMAL,
             PlayerEvent.PlayerLoggedInEvent::class.java,
             Consumer { event -> (event.entity as? ServerPlayer)?.let(GlbNpcWorldEvents::syncTo) },
+        )
+        // Scripts live on the server only; the directory is read once the world exists, and the command re-reads it.
+        NeoForge.EVENT_BUS.addListener(
+            EventPriority.NORMAL,
+            ServerStartedEvent::class.java,
+            Consumer { GlbNpcScripts.reload() },
+        )
+        NeoForge.EVENT_BUS.addListener(
+            EventPriority.NORMAL,
+            RegisterCommandsEvent::class.java,
+            Consumer { event ->
+                event.dispatcher.register(
+                    Commands.literal("glbrender")
+                        .requires { source -> source.hasPermission(2) }
+                        .then(
+                            Commands.literal("script")
+                                .then(
+                                    Commands.literal("reload").executes { context ->
+                                        val count = GlbNpcScripts.reload()
+                                        context.source.sendSuccess(
+                                            { Component.literal("glbrender: $count script(s) loaded") },
+                                            true,
+                                        )
+                                        count
+                                    },
+                                ),
+                        ),
+                )
+            },
         )
     }
 }

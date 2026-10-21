@@ -50,6 +50,7 @@ neoForge {
                 "org.jetbrains.kotlinx:kotlinx-serialization-core-jvm:${serialization_version}",
                 "org.jetbrains.kotlinx:kotlinx-serialization-json-jvm:${serialization_version}",
                 "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:${coroutines_version}",
+                "org.openjdk.nashorn:nashorn-core:${nashorn_version}",
             ].each { notation ->
                 additionalRuntimeClasspathConfiguration.dependencies.add(
                     project.dependencies.create(notation)
@@ -77,6 +78,8 @@ dependencies {
     api "org.jetbrains.kotlinx:kotlinx-serialization-json:${serialization_version}"
     // The ported render layer loads models concurrently and hands work to the render thread.
     api "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:${coroutines_version}"
+    // NPC scripting: JSR-223 engine, standalone because the JDK removed Nashorn in 15.
+    implementation "org.openjdk.nashorn:nashorn-core:${nashorn_version}"
 
     // No mixin annotation processor on NeoForge 1.21.1: the game runs Mojang-mapped at runtime, so
     // @Inject targets use mojmap names and need no refmap. Mixin API comes transitively from NeoForge.
@@ -87,6 +90,13 @@ dependencies {
     jarJar "org.jetbrains.kotlinx:kotlinx-serialization-core-jvm:${serialization_version}"
     jarJar "org.jetbrains.kotlinx:kotlinx-serialization-json-jvm:${serialization_version}"
     jarJar "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:${coroutines_version}"
+    jarJar "org.openjdk.nashorn:nashorn-core:${nashorn_version}"
+    // Nashorn needs ASM at runtime, and jarJar only embeds the coordinates it is given (no transitive resolution).
+    jarJar "org.ow2.asm:asm:${asm_version}"
+    jarJar "org.ow2.asm:asm-commons:${asm_version}"
+    jarJar "org.ow2.asm:asm-tree:${asm_version}"
+    jarJar "org.ow2.asm:asm-util:${asm_version}"
+    jarJar "org.ow2.asm:asm-analysis:${asm_version}"
 }
 
 tasks.withType(JavaCompile).configureEach {
@@ -127,6 +137,14 @@ tasks.register('offscreenRender', JavaExec) {
             gradle.startParameter.projectProperties['time'] ?: '0.0'
         if (material) args material
     }
+}
+
+tasks.register('scriptSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Checks the NPC script host (engine, event dispatch, sandbox) with no Minecraft.'
+    mainClass = 'com.huashanlunjian.glbrender.tools.ScriptSelfTestKt'
+    // The host is deliberately Minecraft-free, so the plain compile classpath is enough.
+    classpath = sourceSets.main.output + configurations.compileClasspath
 }
 
 tasks.register('glbDump', JavaExec) {
