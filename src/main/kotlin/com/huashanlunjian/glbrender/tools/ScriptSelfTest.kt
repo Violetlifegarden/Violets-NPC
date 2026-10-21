@@ -408,11 +408,16 @@ fun main() {
     }
     val dancers = listOf(actorA, actorB).filter { "playClip(dance)" in it.actions }
     check(dancers.size == 1) { "duel should end with exactly one dancer: ${actorA.actions} / ${actorB.actions}" }
-    check(duelPlayer.messages.any { it.startsWith("[duel] 胜者：") }) { "duel winner line missing: ${duelPlayer.messages}" }
-    check(duelPlayer.messages.last().endsWith("可以再打一场。")) { "duel outro missing: ${duelPlayer.messages}" }
-    check(listOf(actorA, actorB).all { "releaseMovement()" in it.actions }) {
-        "duel did not hand movement back: ${actorA.actions} / ${actorB.actions}"
+    val duelWinner = dancers.single()
+    val duelLoser = if (duelWinner === actorA) actorB else actorA
+    check(duelLoser.hp <= 0.0) { "duel did not fight to the death: winner=${duelWinner.getDisplayName()} loserHp=${duelLoser.hp}" }
+    check("releaseMovement()" in duelWinner.actions) { "duel did not hand movement back: ${duelWinner.actions}" }
+    check("releaseMovement()" !in duelLoser.actions) { "the dead loser was released: ${duelLoser.actions}" }
+    check(listOf(actorA, actorB).all { npc -> npc.actions.any { it.endsWith(",once)") } }) {
+        "random strike/reaction clips missing: ${actorA.actions} / ${actorB.actions}"
     }
+    check(duelPlayer.messages.any { it.startsWith("[duel] 胜者：") }) { "duel winner line missing: ${duelPlayer.messages}" }
+    check(duelPlayer.messages.last().endsWith("可以再来一场。")) { "duel outro missing: ${duelPlayer.messages}" }
     check("stopMoving()" in actorA.actions) { "duel did not take movement at the start: ${actorA.actions}" }
 
     println(
