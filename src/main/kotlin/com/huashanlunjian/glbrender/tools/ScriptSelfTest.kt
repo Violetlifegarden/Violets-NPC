@@ -1,5 +1,6 @@
 package com.huashanlunjian.glbrender.tools
 
+import com.huashanlunjian.glbrender.npc.script.GlbCameraMath
 import com.huashanlunjian.glbrender.npc.script.GlbScriptEngines
 import com.huashanlunjian.glbrender.npc.script.GlbScriptHost
 import com.huashanlunjian.glbrender.npc.script.GlbScriptStage
@@ -465,6 +466,41 @@ fun main() {
     check(duelPlayer.messages.last().endsWith("可以再来一场。")) { "duel outro missing: ${duelPlayer.messages}" }
     check("stopMoving()" in actorA.actions) { "duel did not take movement at the start: ${actorA.actions}" }
 
+    // Camera example: the verbs are on the player, so the demo runs end to end here to catch a broken API call in the
+    // file users copy; the server send itself needs a real ServerPlayer and is only exercised in game.
+    val cameraPath = java.nio.file.Paths.get("examples/scripts/camera_demo.js")
+    check(java.nio.file.Files.isRegularFile(cameraPath)) { "camera example missing at ${cameraPath.toAbsolutePath()}" }
+    val cameraNpc = FakeNpc("Camera")
+    val cameraPlayer = FakePlayer("Steve")
+    val cameraHost = GlbScriptHost(
+        "camera_demo.js",
+        GlbScriptEngines.create(GlbScriptEngines.JAVASCRIPT) ?: error("Nashorn could not create an engine"),
+        listOf(java.nio.file.Files.readString(cameraPath)),
+        mapOf(),
+    ) { }
+    cameraHost.fire("interact", FakeInteractEvent(cameraNpc, cameraPlayer))
+    check(!cameraHost.errored) { "camera script failed: ${cameraPlayer.cameraCalls}" }
+    repeat(200) { cameraHost.tickStage() }
+    check(!cameraHost.errored) { "camera script failed while running: ${cameraPlayer.cameraCalls}" }
+    check(cameraPlayer.cameraCalls.size == 3) { "camera verbs not dispatched once each: ${cameraPlayer.cameraCalls}" }
+    check(cameraPlayer.cameraCalls[0].startsWith("cameraTo(")) { "camera shot missing: ${cameraPlayer.cameraCalls}" }
+    check("cameraTrack(Camera,10)" in cameraPlayer.cameraCalls) { "camera track missing: ${cameraPlayer.cameraCalls}" }
+    check(cameraPlayer.cameraCalls.last() == "cameraReset(20)") { "camera not handed back: ${cameraPlayer.cameraCalls}" }
+    check(cameraPlayer.messages.last() == "[camera] 视角已交还。") { "camera outro missing: ${cameraPlayer.messages}" }
+
+    // Camera math: the client turns a look point back into the camera's yaw/pitch every frame, so these angles have to
+    // match vanilla's convention (yaw 0 = +Z, yaw 90 = -X, pitch positive = down) or every shot is aimed wrong.
+    fun anglesTo(dx: Double, dy: Double, dz: Double) = GlbCameraMath.lookAngles(0.0, 0.0, 0.0, dx, dy, dz)
+    val south = anglesTo(0.0, 0.0, 1.0)
+    check(kotlin.math.abs(south[0]) < 1e-9 && kotlin.math.abs(south[1]) < 1e-9) { "south angles wrong: ${south.toList()}" }
+    val west = anglesTo(-1.0, 0.0, 0.0)
+    check(kotlin.math.abs(west[0] - 90.0) < 1e-9) { "west yaw wrong: ${west.toList()}" }
+    val down = anglesTo(0.0, -1.0, 0.0)
+    check(kotlin.math.abs(down[1] - 90.0) < 1e-9) { "straight-down pitch wrong: ${down.toList()}" }
+    check(GlbCameraMath.lerp(2.0, 4.0, 0.25) == 2.5) { "camera lerp wrong" }
+    check(GlbCameraMath.ease(0.0) == 0.0 && GlbCameraMath.ease(1.0) == 1.0) { "camera ease endpoints wrong" }
+    check(kotlin.math.abs(GlbCameraMath.ease(0.5) - 0.5) < 1e-9) { "camera ease midpoint wrong" }
+
     println(
         "scriptSelfTest PASS: engine=" + GlbScriptEngines.JAVASCRIPT +
             ", events=init/tick/interact/damaged/death/timer, clock=stage+scene, sandbox=no-java",
@@ -656,6 +692,7 @@ class FakeInteractEvent(private val npc: FakeNpc, private val player: FakePlayer
 
 class FakePlayer(private val name: String) {
     val messages = mutableListOf<String>()
+    val cameraCalls = mutableListOf<String>()
 
     fun getName(): String = name
 
@@ -669,5 +706,18 @@ class FakePlayer(private val name: String) {
 
     fun sendMessage(text: String) {
         messages += text
+    }
+
+    // Camera verbs are recorded, not sent: the real ones need a ServerPlayer and a client to receive the packet.
+    fun cameraTo(x: Double, y: Double, z: Double, lookX: Double, lookY: Double, lookZ: Double, ticks: Int) {
+        cameraCalls += "cameraTo(${listOf(x, y, z, lookX, lookY, lookZ, ticks).joinToString(",")})"
+    }
+
+    fun cameraTrack(actor: FakeNpc, ticks: Int) {
+        cameraCalls += "cameraTrack(${actor.getDisplayName()},$ticks)"
+    }
+
+    fun cameraReset(ticks: Int) {
+        cameraCalls += "cameraReset($ticks)"
     }
 }

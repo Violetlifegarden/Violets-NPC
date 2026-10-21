@@ -37,6 +37,7 @@ object GlbNpcClient {
             if (screen != null) Minecraft.getInstance().setScreen(screen)
         }
         GlbNpcClientHooks.applyWorldData = { tag -> GlbNpcWorldCache.apply(tag) }
+        GlbNpcClientHooks.applyCamera = { packet -> GlbCameraController.apply(packet) }
         // The console screen filters on the entity id, so a reply that lands after it closed (or for a previously
         // viewed NPC) is dropped instead of leaking another NPC's logs into the open one.
         GlbNpcClientHooks.applyScriptConsole = { packet ->

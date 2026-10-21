@@ -1,5 +1,6 @@
 package com.huashanlunjian.glbrender.npc
 
+import com.huashanlunjian.glbrender.npc.net.ScriptCameraPacket
 import com.huashanlunjian.glbrender.npc.net.SyncScriptConsolePacket
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.network.chat.Component
@@ -27,4 +28,10 @@ object GlbNpcClientHooks {
      * filters on the entity id, so a late reply for a previously viewed NPC is ignored.
      */
     var applyScriptConsole: ((SyncScriptConsolePacket) -> Unit)? = null
+
+    /**
+     * Hands a scripted camera shot ([ScriptCameraPacket]) to the client controller. Applied per frame by the camera
+     * hook, so a shot survives as long as the controller holds it.
+     */
+    var applyCamera: ((ScriptCameraPacket) -> Unit)? = null
 }

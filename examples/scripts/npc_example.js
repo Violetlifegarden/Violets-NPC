@@ -22,7 +22,11 @@
 //                      外观：setVisible(bool) / setTint(0xRRGGBB) / clearTint / setGlow(bool)
 //                            setShading("pbr"|"vanilla"|"unlit") / setScale(n) / clearScale
 //                      定时器：startTimer(id,ticks[,repeat]) / stopTimer(id) / isTimerRunning(id)
-// event.getPlayer() -> 仅 interact 事件：getUuid / getName / getHealth / getX / getY / getZ / sendMessage(text)
+// event.getPlayer() -> 仅 interact 事件：getUuid / getName / getHealth / getHealthFraction / getX / getY / getZ / sendMessage(text)
+//                      镜头（只影响这一位玩家）：cameraTo(x,y,z, lookX,lookY,lookZ[,ticks]) 滑到机位并看向一点
+//                            cameraTrack(actor[,ticks]) 看向会移动的 actor（眼睛位置不动，配 cameraTo 用）
+//                            cameraReset([ticks]) 滑回玩家自己的视角；场景结束一定要调，否则视角会一直钉在机位上
+//                            ticks 是滑动时长（20 tick = 1 秒，默认 20，0 = 瞬间切换，最大 200）
 // damaged/death 事件：getSource()（伤害类型，如 mob_attack/fall）/ getAmount() / getAttackerName() / getAttacker()
 // timer 事件：getId()
 //
@@ -85,6 +89,17 @@ function interact(event) {
 //     // npc.teleport(0, 70, 0);
 //     // npc.stopMoving();
 //     // npc.releaseMovement();                              // 交还控制给 AI
+// }
+//
+// 镜头示例（完整版见 camera_demo.js）：机位放在 NPC 侧前方，演员走开时镜头只转向、不跟着平移。
+// function interact(event) {
+//     var npc = event.getNpc();
+//     var player = event.getPlayer();
+//     var scene = stage.scene();
+//     player.cameraTo(npc.getX() + 3, npc.getY() + 2, npc.getZ() + 3,
+//                     npc.getX(), npc.getY() + 1.2, npc.getZ(), 30);  // 1.5 秒滑过去
+//     scene.after(60, function () { npc.walkToPlayer(player); player.cameraTrack(npc, 10); });
+//     scene.after(120, function () { player.cameraReset(20); });      // 收尾：把视角交还玩家
 // }
 
 // 只有需要每 tick 的逻辑才定义它（tick 每 1/20 秒调用一次，注意开销）。

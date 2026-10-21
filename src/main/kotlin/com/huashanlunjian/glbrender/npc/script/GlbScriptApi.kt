@@ -3,12 +3,15 @@ package com.huashanlunjian.glbrender.npc.script
 import com.huashanlunjian.glbrender.npc.GlbNpc
 import com.huashanlunjian.glbrender.npc.GlbNpcAdvanced
 import com.huashanlunjian.glbrender.npc.GlbNpcConfig
+import com.huashanlunjian.glbrender.npc.net.ScriptCameraPacket
 import com.huashanlunjian.glbrender.npc.world.GlbNpcWorldData
 import net.minecraft.locale.Language
 import net.minecraft.network.chat.Component
+import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.InteractionHand
 import net.minecraft.world.damagesource.DamageSource
 import net.minecraft.world.entity.player.Player
+import net.neoforged.neoforge.network.PacketDistributor
 
 /**
  * The view of an NPC that scripts receive. Everything is a method (not a Kotlin property) so scripts call it the same
@@ -359,6 +362,77 @@ class GlbScriptPlayer(@get:JvmSynthetic internal val entity: Player) {
 
     fun sendMessage(text: String) {
         if (text.isNotBlank()) entity.displayClientMessage(Component.literal(text), false)
+    }
+
+    // ---- Camera (one player's view; the client glides and holds the shot) ----
+    // A shot survives until cameraReset or another shot replaces it. Only affects this player, so a scene must be
+    // started by the player who should see it (e.g. from `interact`).
+
+    /**
+     * Moves this player's camera to ([x],[y],[z]) looking at ([lookX],[lookY],[lookZ]). [ticks] is the glide length;
+     * 0 cuts straight to the shot. The camera then holds there.
+     */
+    @JvmOverloads
+    fun cameraTo(
+        x: Double,
+        y: Double,
+        z: Double,
+        lookX: Double,
+        lookY: Double,
+        lookZ: Double,
+        ticks: Int = DEFAULT_CAMERA_TICKS,
+    ) {
+        if (!isFinite(x, y, z, lookX, lookY, lookZ)) return
+        sendCamera(
+            ScriptCameraPacket(
+                ScriptCameraPacket.MODE_SET, x, y, z, lookX, lookY, lookZ,
+                ScriptCameraPacket.NO_ENTITY, clampCameraTicks(ticks),
+            ),
+        )
+    }
+
+    /**
+     * Keeps looking at [actor] while it moves. The eye stays where the camera currently is, so pair it with
+     * [cameraTo] to place the camera first. [ticks] is how long the aim takes to settle.
+     */
+    @JvmOverloads
+    fun cameraTrack(actor: GlbScriptNpc, ticks: Int = DEFAULT_CAMERA_TICKS) {
+        val target = actor.npc
+        if (target.level() !== entity.level()) return
+        val eye = target.eyePosition
+        sendCamera(
+            ScriptCameraPacket(
+                ScriptCameraPacket.MODE_TRACK, eye.x, eye.y, eye.z, eye.x, eye.y, eye.z,
+                target.id, clampCameraTicks(ticks),
+            ),
+        )
+    }
+
+    /**
+     * Glides back to the player's own camera and hands control back. Call it when a scene ends: an unrestored camera
+     * leaves the player watching a fixed point.
+     */
+    @JvmOverloads
+    fun cameraReset(ticks: Int = DEFAULT_CAMERA_TICKS) {
+        sendCamera(
+            ScriptCameraPacket(
+                ScriptCameraPacket.MODE_RESET, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                ScriptCameraPacket.NO_ENTITY, clampCameraTicks(ticks),
+            ),
+        )
+    }
+
+    private fun sendCamera(packet: ScriptCameraPacket) {
+        val player = entity as? ServerPlayer ?: return
+        PacketDistributor.sendToPlayer(player, packet)
+    }
+
+    private fun isFinite(vararg values: Double): Boolean = values.all { it.isFinite() }
+
+    private fun clampCameraTicks(ticks: Int): Int = ticks.coerceIn(0, ScriptCameraPacket.MAX_TICKS)
+
+    companion object {
+        const val DEFAULT_CAMERA_TICKS = 20
     }
 }
 

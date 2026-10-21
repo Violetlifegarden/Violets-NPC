@@ -406,6 +406,10 @@ object GlbRenderNetwork {
                 registrar.playToServer(SetWorldSectionPacket.TYPE, SetWorldSectionPacket.STREAM_CODEC) { packet, context ->
                     SetWorldSectionPacket.handle(packet, context)
                 }
+                // Scripted shots: the server states a shot once, the client glides and holds it.
+                registrar.playToClient(ScriptCameraPacket.TYPE, ScriptCameraPacket.STREAM_CODEC) { packet, context ->
+                    ScriptCameraPacket.handleClient(packet, context)
+                }
             },
         )
     }

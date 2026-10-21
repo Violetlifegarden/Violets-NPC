@@ -4,6 +4,7 @@
   "package": "com.huashanlunjian.glbrender.mixin",
   "compatibilityLevel": "JAVA_21",
   "client": [
+    "GlbCameraMixin",
     "LightTextureAccessors",
     "MinecraftUpdateTitleMixin",
     "OverlayTextureAccessors"
