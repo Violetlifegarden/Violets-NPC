@@ -149,6 +149,40 @@ fun main() {
     check(stage.after(10, Runnable { }) == 0) { "stage cap not enforced" }
     stage.clear()
 
+    // Scene grouping: `stage.scene()` hands out independent beats, so stopping one scene leaves the clock untouched.
+    val sceneStage = GlbScriptStage()
+    val sceneLog = mutableListOf<String>()
+    val intro = sceneStage.scene()
+    val dance = sceneStage.scene()
+    check(intro !== dance && !intro.isPlaying()) { "a fresh scene should be idle" }
+    intro.after(2, Runnable { sceneLog += "intro@${sceneStage.now()}" })
+    dance.every(2, Runnable { sceneLog += "dance@${sceneStage.now()}" })
+    check(intro.isPlaying() && dance.isPlaying()) { "a scene rejected a task" }
+    sceneStage.tick()
+    check(sceneLog.isEmpty()) { "scene task fired early: $sceneLog" }
+    sceneStage.tick()
+    check(sceneLog == listOf("intro@2", "dance@2")) { "scene beats wrong: $sceneLog" }
+    check(!intro.isPlaying() && dance.isPlaying()) { "a finished one-shot scene still reports playing" }
+    dance.stop()
+    check(!dance.isPlaying() && sceneStage.size == 0) { "scene stop left tasks: ${sceneStage.size}" }
+    sceneStage.tick()
+    check(sceneLog == listOf("intro@2", "dance@2")) { "stopped scene fired: $sceneLog" }
+
+    // A scene shares the script clock but not its ungrouped tasks: stopping it must not cancel `stage.after(...)`.
+    val scoped = sceneStage.scene()
+    sceneStage.after(1, Runnable { sceneLog += "free@${sceneStage.now()}" })
+    scoped.after(1, Runnable { sceneLog += "scoped@${sceneStage.now()}" })
+    scoped.stop()
+    sceneStage.tick()
+    check(sceneLog.last() == "free@4") { "scene stop touched an ungrouped task: $sceneLog" }
+    check(sceneLog.none { it.startsWith("scoped") }) { "stopped scene still fired: $sceneLog" }
+
+    // stage.clear() still ends everything, scene tasks included.
+    sceneStage.scene().every(1, Runnable { sceneLog += "cleared" })
+    sceneStage.clear()
+    sceneStage.tick()
+    check(sceneLog.none { it == "cleared" }) { "clear left a scene task behind: $sceneLog" }
+
     // `stage` is bound into the engine before evaluation, and a callback scheduled from `init` fires on that clock.
     val stageLines = mutableListOf<String>()
     val stageHost = GlbScriptHost(
@@ -171,6 +205,58 @@ fun main() {
     check(stageLines == listOf("now 0", "handle true", "after Violet", "beat 3")) {
         "stage callbacks wrong: $stageLines"
     }
+
+    // A scene handle is usable from JS the same way; `stop()` ends that scene and leaves the script clock running.
+    val sceneLines = mutableListOf<String>()
+    val sceneHost = GlbScriptHost(
+        "scene.js",
+        GlbScriptEngines.create(GlbScriptEngines.JAVASCRIPT) ?: error("Nashorn could not create an engine"),
+        listOf(
+            """
+            function init(event) {
+                var scene = stage.scene();
+                print("fresh " + scene.isPlaying());
+                scene.after(2, function () { print("cue " + scene.now()); });
+                scene.every(4, function () { print("loop " + scene.now()); });
+                print("playing " + scene.isPlaying());
+            }
+            function interact(event) {
+                var scene = stage.scene();
+                scene.after(1, function () { print("never"); });
+                scene.stop();
+                print("stopped " + !scene.isPlaying());
+            }
+            """.trimIndent(),
+        ),
+    ) { sceneLines += it }
+    sceneHost.fire("init", FakeEvent("Violet"))
+    check(sceneLines == listOf("fresh false", "playing true")) { "scene binding missing: $sceneLines" }
+    repeat(4) { sceneHost.tickStage() }
+    check(sceneLines == listOf("fresh false", "playing true", "cue 2", "loop 4")) { "scene beats wrong: $sceneLines" }
+    sceneHost.fire("interact", FakeEvent("Violet"))
+    check(sceneLines.last() == "stopped true") { "scene.stop from JS failed: $sceneLines" }
+    repeat(4) { sceneHost.tickStage() }
+    check(sceneLines.none { it == "never" }) { "stopped scene fired: $sceneLines" }
+    check(sceneLines.last() == "loop 8") { "stopping one scene stopped another: $sceneLines" }
+
+    // Extra globals: the host binds caller-supplied objects before evaluation, like the `cast` actor registry.
+    val bindingLines = mutableListOf<String>()
+    val bindingHost = GlbScriptHost(
+        "bindings.js",
+        GlbScriptEngines.create(GlbScriptEngines.JAVASCRIPT) ?: error("Nashorn could not create an engine"),
+        listOf(
+            """
+            function init(event) {
+                var actor = cast.named("alice");
+                print(actor === null ? "missing" : "found " + actor.getDisplayName());
+                print("size " + cast.size());
+            }
+            """.trimIndent(),
+        ),
+        mapOf("cast" to FakeCast(listOf(FakeNpc("Alice")))),
+    ) { bindingLines += it }
+    bindingHost.fire("init", FakeEvent("Violet"))
+    check(bindingLines == listOf("found Alice", "size 1")) { "extra global missing: $bindingLines" }
 
     // The shipped example is the first thing a user copies, so it has to evaluate and run as-is.
     val demoPath = java.nio.file.Paths.get("examples/scripts/stage_demo.js")
@@ -294,8 +380,15 @@ fun main() {
 
     println(
         "scriptSelfTest PASS: engine=" + GlbScriptEngines.JAVASCRIPT +
-            ", events=init/tick/interact/damaged/death/timer, clock=stage, sandbox=no-java",
+            ", events=init/tick/interact/damaged/death/timer, clock=stage+scene, sandbox=no-java",
     )
+}
+
+/** Stands in for `GlbScriptCast` in the engine-binding test; the real cast needs a running game to hold NPCs. */
+class FakeCast(private val actors: List<FakeNpc>) {
+    fun named(name: String): FakeNpc? = actors.firstOrNull { it.getDisplayName().equals(name, ignoreCase = true) }
+
+    fun size(): Int = actors.size
 }
 
 class FakeEvent(private val npc: FakeNpc) {

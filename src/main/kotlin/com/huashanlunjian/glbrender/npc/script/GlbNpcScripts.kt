@@ -24,7 +24,11 @@ import java.util.WeakHashMap
  *
  * Each host also owns a [GlbScriptStage] (the script's global `stage`), a timeline clock driven exactly once per
  * server tick by [serverTick]. That is the clock a staged scene uses: a world script's `tick` fires once per NPC, so
- * several actors sharing one script would otherwise run their beats several times per tick.
+ * several actors sharing one script would otherwise run their beats several times per tick. `stage.scene()` groups a
+ * scene's beats so it can be stopped on its own.
+ *
+ * [cast] is bound into every engine under the same name: it resolves an actor's Display·Name or uuid to the same
+ * script view an event would hand out, so a scene can drive NPCs other than the one whose event started it.
  *
  * Server-authoritative by construction: the client never runs scripts, so a script cannot desync a scene. A script
  * that throws is latched off by its [GlbScriptHost] (one log line) and the remaining scripts keep running.
@@ -45,8 +49,14 @@ object GlbNpcScripts {
     /** Per-NPC script timers (`startTimer`), keyed weakly like [npcEntries]. Runtime-only, never saved. */
     private val timers = WeakHashMap<GlbNpc, GlbScriptTimers>()
 
+    /** Actors reachable by name from every script (`cast`), filled as NPCs receive script events. */
+    private val cast = GlbScriptCast()
+
     private var limitWarned = false
     private var loaded = false
+
+    /** Globals every script engine receives besides `stage`. */
+    private val bindings = mapOf<String, Any>("cast" to cast)
 
     private class NpcEntry(val source: String, val host: GlbScriptHost, val name: String) {
         var errorReported = false
@@ -65,6 +75,8 @@ object GlbNpcScripts {
         initialized.clear()
         // The timers were scheduled by the previous script instances; the fresh ones must not inherit their beats.
         timers.clear()
+        // Same for actors: NPCs re-register on their next event, which is also when the fresh scripts can use them.
+        cast.clear()
         val dir = directory()
         if (!dir.isDirectory && !dir.mkdirs()) {
             LOGGER.warn("glbrender: could not create script directory {}", dir)
@@ -86,7 +98,7 @@ object GlbNpcScripts {
                 LOGGER.warn("glbrender: could not read script {}: {}", file.name, t.message)
                 continue
             }
-            hosts += GlbScriptHost(file.name, engine, listOf(source)) { line ->
+            hosts += GlbScriptHost(file.name, engine, listOf(source), bindings) { line ->
                 LOGGER.info("[script {}] {}", file.name, line)
             }
         }
@@ -108,6 +120,7 @@ object GlbNpcScripts {
     /** Fires `init` (once per NPC per load) then `tick` for one server-side NPC, world scripts first. */
     fun tick(npc: GlbNpc) {
         ensureLoaded()
+        cast.register(npc)
         val event by lazy { GlbScriptEvent(GlbScriptNpc(npc)) }
         if (hosts.isNotEmpty()) {
             val shared = event
@@ -134,6 +147,7 @@ object GlbNpcScripts {
 
     fun interact(npc: GlbNpc, player: Player) {
         ensureLoaded()
+        cast.register(npc)
         val event = GlbScriptInteractEvent(GlbScriptNpc(npc), GlbScriptPlayer(player))
         ensureWorldInit(npc, event)
         hosts.forEach { it.fire("interact", event) }
@@ -157,6 +171,7 @@ object GlbNpcScripts {
      */
     fun damaged(npc: GlbNpc, source: DamageSource, amount: Float) {
         ensureLoaded()
+        cast.register(npc)
         val event = GlbScriptDamagedEvent(GlbScriptNpc(npc), source, amount)
         ensureWorldInit(npc, event)
         hosts.forEach { it.fire("damaged", event) }
@@ -168,6 +183,7 @@ object GlbNpcScripts {
     /** `death`: fired just before the vanilla death handling; the NPC's timers are dropped afterwards. */
     fun death(npc: GlbNpc, source: DamageSource) {
         ensureLoaded()
+        cast.register(npc)
         val event = GlbScriptDeathEvent(GlbScriptNpc(npc), source)
         ensureWorldInit(npc, event)
         hosts.forEach { it.fire("death", event) }
@@ -264,7 +280,9 @@ object GlbNpcScripts {
         val engine = GlbScriptEngines.create(GlbScriptEngines.JAVASCRIPT) ?: return null
         val name = nameOf(npc)
         LOGGER.info("glbrender: npc {} script active ({} chars)", name, source.length)
-        val host = GlbScriptHost("npc $name", engine, listOf(source)) { line -> LOGGER.info("[npc {}] {}", name, line) }
+        val host = GlbScriptHost("npc $name", engine, listOf(source), bindings) { line ->
+            LOGGER.info("[npc {}] {}", name, line)
+        }
         // Fire `init` here (not in tick) so no other event can reach this script first, e.g. a hit that lands before
         // the NPC's first tick after its script was enabled.
         host.fire("init", GlbScriptEvent(GlbScriptNpc(npc)))

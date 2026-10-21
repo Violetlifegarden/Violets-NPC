@@ -64,3 +64,22 @@ function damaged(event) {
 //     stage.after(60, function () { npc.walkTo(0, 64, 0); });
 // }
 // A callback that throws is dropped and stops the script, like a failing event handler.
+//
+// Scenes: a world script's init/tick runs once per NPC, so a sequence must start from an event that fires once --
+// `interact` -- and reach the other actors through `cast`, the registry of loaded NPCs:
+//   cast.named("Alice")    the NPC whose Display·Name is Alice (case-insensitive); null when none is loaded
+//   cast.byUuid(uuid)      exact lookup, e.g. cast.byUuid(event.getNpc().getUuid())
+//   cast.size()            how many actors are visible right now
+// `stage.scene()` groups one sequence's beats so it can be stopped on its own:
+//   var scene = stage.scene(); scene.after(40, fn); scene.every(20, fn);
+//   scene.stop()           drop this scene's pending beats (stage.after(...) and other scenes keep running)
+//   scene.isPlaying()      still has a pending beat?          scene.now()  shared clock, same as stage.now()
+// function interact(event) {
+//     var alice = cast.named("Alice");
+//     var bob = cast.named("Bob");
+//     if (alice == null || bob == null) { print("scene aborted, cast=" + cast.size()); return; }
+//     var scene = stage.scene();
+//     scene.after(20, function () { alice.walkTo(10, 64, 3); bob.playClip("dance", "once"); });
+//     scene.after(100, function () { alice.clearClip(); bob.clearClip(); });
+//     scene.after(120, function () { scene.stop(); });
+// }

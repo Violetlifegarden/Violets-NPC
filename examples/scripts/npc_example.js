@@ -30,6 +30,15 @@
 // stage 是这段脚本自己的时间线（每个脚本一份，每服务器 tick 推进一次，不随 NPC 数量重复触发）：
 //   stage.after(ticks, fn) / stage.every(ticks, fn) / stage.cancel(handle) / stage.now() / stage.clear()
 //   20 tick = 1 秒；闭包会捕获调度时的 NPC，天然就是「每个演员各自的走位表」。
+// cast 是全世界已加载 NPC 的登记表（世界脚本和 NPC 脚本里都能用），用来让一场戏指挥别的演员：
+//   cast.named("Alice")  按 Display·Name 查（不区分大小写、忽略首尾空格），没有这只 NPC 时返回 null
+//   cast.byUuid(uuid)    按 getUuid() 精确查；cast.size() 当前可见演员数
+//   名字要唯一：多只同名时取先登记的那只；cast 是全服范围，不同维度同名也会混。
+// stage.scene() 是这段脚本里一场戏自己的时间线组，单独停止不会影响 stage 上的其他任务：
+//   var scene = stage.scene(); scene.after(40, fn); scene.every(20, fn);
+//   scene.stop()         只丢掉这场戏还没触发的节拍（stage.after / 其他 scene 不受影响）
+//   scene.isPlaying()    还有节拍没触发？          scene.now() 与 stage.now() 同一个时钟
+//   世界脚本的 init/tick 会对每只 NPC 各触发一次，所以一场戏要从 interact 这类「只触发一次」的事件里开始。
 
 var talks = 0;
 

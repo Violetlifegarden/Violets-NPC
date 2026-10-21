@@ -15,7 +15,8 @@ import javax.script.ScriptEngine
  * every tick.
  *
  * Each host owns one [stage] timeline, bound into its engine as the global `stage` before evaluation, so a scene's
- * scheduled beats run once per server tick no matter how many NPCs the script serves.
+ * scheduled beats run once per server tick no matter how many NPCs the script serves. [bindings] are globals supplied
+ * by the caller — [GlbNpcScripts] passes `cast`, the actor registry — and are bound the same way, before evaluation.
  *
  * Not thread-safe: scripts run on the server thread only.
  */
@@ -23,6 +24,7 @@ class GlbScriptHost(
     val name: String,
     private val engine: ScriptEngine?,
     private val sources: List<String>,
+    private val bindings: Map<String, Any> = emptyMap(),
     private val sink: (String) -> Unit = {},
 ) {
     private val missing = HashSet<String>()
@@ -46,6 +48,7 @@ class GlbScriptHost(
             try {
                 // Bind the timeline before evaluation so the source can reference `stage` at top level too.
                 engine.put("stage", stage)
+                for ((key, value) in bindings) engine.put(key, value)
                 engine.eval(sources.joinToString("\n"))
                 evaluated = true
             } catch (t: Throwable) {
