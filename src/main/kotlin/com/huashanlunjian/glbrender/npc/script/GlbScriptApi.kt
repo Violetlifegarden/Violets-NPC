@@ -48,6 +48,13 @@ class GlbScriptNpc(private val npc: GlbNpc) {
         npc.scriptWalkTo(x, y, z, speed.coerceIn(MIN_MOVE_SPEED, MAX_MOVE_SPEED))
     }
 
+    /** Walks to wherever [player] stands right now — the common scene case without plumbing coordinates by hand. */
+    @JvmOverloads
+    fun walkToPlayer(player: GlbScriptPlayer, speed: Double = 1.0) {
+        val target = player.entity
+        walkTo(target.x, target.y, target.z, speed)
+    }
+
     /** Stops the current path and holds position; the NPC stays script-owned until `releaseMovement()`. */
     fun stopMoving() {
         if (!npc.level().isClientSide) npc.scriptStop()
@@ -103,6 +110,12 @@ class GlbScriptPlayer(@get:JvmSynthetic internal val entity: Player) {
     fun getUuid(): String = entity.uuid.toString()
 
     fun getName(): String = entity.name.string
+
+    fun getX(): Double = entity.x
+
+    fun getY(): Double = entity.y
+
+    fun getZ(): Double = entity.z
 
     fun sendMessage(text: String) {
         if (text.isNotBlank()) entity.displayClientMessage(Component.literal(text), false)

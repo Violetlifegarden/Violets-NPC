@@ -348,6 +348,12 @@ data class SetScriptPacket(val entityId: Int, val source: String, val enabled: B
                 npc.config.scriptSource = packet.source
                 npc.config.scriptEnabled = packet.enabled
                 GlbNpcScripts.onConfigChanged(npc)
+                // Confirm in-game: a saved-but-disabled script is otherwise indistinguishable from a broken one.
+                val state = if (packet.enabled) "enabled" else "DISABLED"
+                player.displayClientMessage(
+                    Component.literal("Script saved: $state, ${packet.source.length} chars"),
+                    false,
+                )
             }
         }
 

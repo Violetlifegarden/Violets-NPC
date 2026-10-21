@@ -139,6 +139,7 @@ fun main() {
                 var player = event.getPlayer();
                 npc.walkTo(1.5, 64, -3.5);
                 npc.walkTo(2, 64, 2, 1.5);
+                npc.walkToPlayer(player);
                 npc.stopMoving();
                 npc.lookAt(0, 65, 10);
                 npc.lookAtPlayer(player);
@@ -156,6 +157,7 @@ fun main() {
         actionNpc.actions == listOf(
             "walkTo(1.5,64.0,-3.5,1.0)",
             "walkTo(2.0,64.0,2.0,1.5)",
+            "walkToPlayer(Steve)",
             "stopMoving()",
             "lookAt(0.0,65.0,10.0)",
             "lookAtPlayer(Steve)",
@@ -212,6 +214,11 @@ class FakeNpc(private val name: String) {
         actions += "lookAtPlayer(${player.getName()})"
     }
 
+    @JvmOverloads
+    fun walkToPlayer(player: FakePlayer, speed: Double = 1.0) {
+        actions += "walkToPlayer(${player.getName()})"
+    }
+
     fun playClip(name: String) {
         actions += "playClip($name)"
     }
@@ -235,6 +242,12 @@ class FakePlayer(private val name: String) {
     val messages = mutableListOf<String>()
 
     fun getName(): String = name
+
+    fun getX(): Double = 1.0
+
+    fun getY(): Double = 64.0
+
+    fun getZ(): Double = -2.0
 
     fun sendMessage(text: String) {
         messages += text

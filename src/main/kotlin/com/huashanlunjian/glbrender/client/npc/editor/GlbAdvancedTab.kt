@@ -28,7 +28,8 @@ class GlbAdvancedTab(ctx: GlbEditorContext) : GlbEditorTab(ctx) {
         stubButton(15, y, 190, "Day/Night")
         button(208, y, 190, "Linked NPC") { ctx.openAdvancedSub(GlbEditorContext.ADVANCED_LINKED) }
         y += 22
-        button(15, y, 190, "Script") { ctx.openScriptSub() }
+        // Show the enable state on the launcher: a pasted-but-disabled script is otherwise invisible until it stays silent.
+        button(15, y, 190, if (ctx.scriptEnabled) "Script (ON)" else "Script") { ctx.openScriptSub() }
         button(208, y, 190, "Marks") { ctx.openAdvancedSub(GlbEditorContext.ADVANCED_MARKS) }
     }
 }

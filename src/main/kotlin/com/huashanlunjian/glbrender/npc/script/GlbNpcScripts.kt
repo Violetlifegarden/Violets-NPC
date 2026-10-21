@@ -2,6 +2,7 @@ package com.huashanlunjian.glbrender.npc.script
 
 import com.huashanlunjian.glbrender.GlbRenderMod
 import com.huashanlunjian.glbrender.npc.GlbNpc
+import net.minecraft.network.chat.Component
 import net.minecraft.world.entity.player.Player
 import net.neoforged.fml.loading.FMLPaths
 import java.nio.charset.StandardCharsets
@@ -36,8 +37,9 @@ object GlbNpcScripts {
     private var limitWarned = false
     private var loaded = false
 
-    private class NpcEntry(val source: String, val host: GlbScriptHost) {
+    private class NpcEntry(val source: String, val host: GlbScriptHost, val name: String) {
         var initialized = false
+        var errorReported = false
     }
 
     fun directory() = FMLPaths.CONFIGDIR.get().resolve("glbrender").resolve("scripts").toFile()
@@ -103,13 +105,29 @@ object GlbNpcScripts {
             entry.host.fire("init", own)
         }
         entry.host.fire("tick", own)
+        reportError(npc, entry)
     }
 
     fun interact(npc: GlbNpc, player: Player) {
         ensureLoaded()
         val event = GlbScriptInteractEvent(GlbScriptNpc(npc), GlbScriptPlayer(player))
         hosts.forEach { it.fire("interact", event) }
-        npcEntry(npc)?.host?.fire("interact", event)
+        val entry = npcEntry(npc) ?: return
+        entry.host.fire("interact", event)
+        reportError(npc, entry)
+    }
+
+    /**
+     * A thrown script latches the host off for good (the error is in the log), which from inside the game looks like
+     * "my script stopped working" with no explanation. Tell nearby players once, per activation, where to look.
+     */
+    private fun reportError(npc: GlbNpc, entry: NpcEntry) {
+        if (!entry.host.errored || entry.errorReported) return
+        entry.errorReported = true
+        val message = Component.literal("[script] " + entry.name + " stopped after an error; see the server log.")
+        for (player in npc.level().players()) {
+            if (player.distanceToSqr(npc) <= ERROR_RANGE_SQR) player.displayClientMessage(message, false)
+        }
     }
 
     /**
@@ -132,11 +150,17 @@ object GlbNpcScripts {
             return null
         }
         val engine = GlbScriptEngines.create(GlbScriptEngines.JAVASCRIPT) ?: return null
-        val name = "npc " + (npc.displayName?.string?.takeIf { it.isNotBlank() } ?: npc.uuid.toString().take(8))
-        val host = GlbScriptHost(name, engine, listOf(source)) { line -> LOGGER.info("[{}] {}", name, line) }
-        return NpcEntry(source, host).also { npcEntries[npc] = it }
+        // displayName never falls back to null (it resolves to the type's translation key), so use the custom name and
+        // otherwise the uuid: every unnamed NPC would otherwise log under the same "entity.glbrender.glb_npc" tag.
+        val name = npc.customName?.string?.takeIf { it.isNotBlank() } ?: npc.uuid.toString().take(8)
+        LOGGER.info("glbrender: npc {} script active ({} chars)", name, source.length)
+        val host = GlbScriptHost("npc $name", engine, listOf(source)) { line -> LOGGER.info("[npc {}] {}", name, line) }
+        return NpcEntry(source, host, name).also { npcEntries[npc] = it }
     }
 
     /** Each live Nashorn engine costs a few MB; cap the per-NPC fleet so a wall of scripted NPCs cannot exhaust the heap. */
     private const val MAX_NPC_SCRIPTS = 64
+
+    /** Players within this many blocks hear that a script of theirs stopped (same chat path as `say`). */
+    private const val ERROR_RANGE_SQR = 16.0 * 16.0
 }
