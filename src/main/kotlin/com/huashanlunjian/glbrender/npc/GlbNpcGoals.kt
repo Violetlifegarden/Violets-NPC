@@ -40,7 +40,9 @@ import kotlin.math.sqrt
  * inching along in a corridor.
  */
 class GlbWanderGoal(private val npc: GlbNpc) : WaterAvoidingRandomStrollGoal(npc, 1.0) {
-    override fun canUse(): Boolean = npc.config.wander && super.canUse()
+    override fun canUse(): Boolean = !npc.scriptedMovement && npc.config.wander && super.canUse()
+
+    override fun canContinueToUse(): Boolean = !npc.scriptedMovement && super.canContinueToUse()
 
     override fun getPosition(): Vec3? {
         val position = super.getPosition() ?: return null
@@ -70,7 +72,7 @@ class GlbFollowPlayerGoal(private val npc: GlbNpc) : Goal() {
     private var repathCooldown = 0
 
     override fun canUse(): Boolean {
-        if (!npc.config.followOwner) return false
+        if (npc.scriptedMovement || !npc.config.followOwner) return false
         val player = nearestPlayer() ?: return false
         if (player.distanceToSqr(npc) < STOP_DISTANCE * STOP_DISTANCE) return false
         target = player
@@ -78,7 +80,7 @@ class GlbFollowPlayerGoal(private val npc: GlbNpc) : Goal() {
     }
 
     override fun canContinueToUse(): Boolean {
-        if (!npc.config.followOwner) return false
+        if (npc.scriptedMovement || !npc.config.followOwner) return false
         val player = target ?: return false
         return !player.isRemoved && player.distanceToSqr(npc) > STOP_DISTANCE * STOP_DISTANCE
     }
@@ -139,8 +141,8 @@ class GlbSitGoal(private val npc: GlbNpc) : Goal() {
         setFlags(EnumSet.of(Goal.Flag.MOVE, Goal.Flag.JUMP))
     }
 
-    override fun canUse(): Boolean = npc.config.sit
-    override fun canContinueToUse(): Boolean = npc.config.sit
+    override fun canUse(): Boolean = !npc.scriptedMovement && npc.config.sit
+    override fun canContinueToUse(): Boolean = !npc.scriptedMovement && npc.config.sit
     override fun start() {
         npc.navigation.stop()
     }
@@ -163,7 +165,10 @@ class GlbLookPlayerGoal(private val npc: GlbNpc) : LookAtPlayerGoal(npc, Player:
  * the next evaluation with no selector teardown.
  */
 class GlbFleeGoal(private val npc: GlbNpc) : AvoidEntityGoal<Player>(npc, Player::class.java, 8.0f, 1.6, 1.6) {
-    override fun canUse(): Boolean = npc.config.onAttack == GlbNpcConfig.RESPONSE_FLEE && super.canUse()
+    override fun canUse(): Boolean =
+        !npc.scriptedMovement && npc.config.onAttack == GlbNpcConfig.RESPONSE_FLEE && super.canUse()
+
+    override fun canContinueToUse(): Boolean = !npc.scriptedMovement && super.canContinueToUse()
 }
 
 /**
@@ -174,7 +179,10 @@ class GlbFleeGoal(private val npc: GlbNpc) : AvoidEntityGoal<Player>(npc, Player
  */
 class GlbPanicGoal(private val npc: GlbNpc) : AvoidEntityGoal<Player>(npc, Player::class.java, 16.0f, 2.0, 2.5) {
     override fun canUse(): Boolean =
-        npc.config.onAttack == GlbNpcConfig.RESPONSE_PANIC && npc.hurtTime > 0 && super.canUse()
+        !npc.scriptedMovement && npc.config.onAttack == GlbNpcConfig.RESPONSE_PANIC &&
+            npc.hurtTime > 0 && super.canUse()
+
+    override fun canContinueToUse(): Boolean = !npc.scriptedMovement && super.canContinueToUse()
 }
 
 /**
@@ -239,8 +247,9 @@ private fun isRivalFaction(npc: GlbNpc, candidate: LivingEntity): Boolean {
  * from Stats), so this adds behavior without a second combat model.
  */
 class GlbFactionAttackGoal(private val npc: GlbNpc) : MeleeAttackGoal(npc, 1.2, true) {
-    override fun canUse(): Boolean = attacksFactionTarget() && super.canUse()
-    override fun canContinueToUse(): Boolean = attacksFactionTarget() && super.canContinueToUse()
+    override fun canUse(): Boolean = !npc.scriptedMovement && attacksFactionTarget() && super.canUse()
+    override fun canContinueToUse(): Boolean =
+        !npc.scriptedMovement && attacksFactionTarget() && super.canContinueToUse()
 
     private fun attacksFactionTarget(): Boolean {
         val advanced = npc.config.advanced
@@ -265,11 +274,11 @@ class GlbGuardAttackGoal(private val npc: GlbNpc) : MeleeAttackGoal(npc, 1.2, tr
     private var cooldownTicks = 0
 
     override fun canUse(): Boolean =
-        npc.config.profession == GlbNpcConfig.PROFESSION_GUARD &&
+        !npc.scriptedMovement && npc.config.profession == GlbNpcConfig.PROFESSION_GUARD &&
             npc.config.stats.attackType == GlbNpcStats.ATTACK_MELEE && super.canUse()
 
     override fun canContinueToUse(): Boolean =
-        npc.config.profession == GlbNpcConfig.PROFESSION_GUARD &&
+        !npc.scriptedMovement && npc.config.profession == GlbNpcConfig.PROFESSION_GUARD &&
             npc.config.stats.attackType == GlbNpcStats.ATTACK_MELEE && super.canContinueToUse()
 
     override fun start() {
@@ -320,13 +329,13 @@ class GlbRangedAttackGoal(private val npc: GlbNpc) : Goal() {
     private var repathCooldown = 0
 
     override fun canUse(): Boolean {
-        if (!rangedGuard()) return false
+        if (npc.scriptedMovement || !rangedGuard()) return false
         val target = npc.target ?: return false
         return target.isAlive && npc.distanceToSqr(target) <= aggroRangeSq()
     }
 
     override fun canContinueToUse(): Boolean {
-        if (!rangedGuard()) return false
+        if (npc.scriptedMovement || !rangedGuard()) return false
         val target = npc.target ?: return false
         return target.isAlive && npc.distanceToSqr(target) <= aggroRangeSq()
     }
@@ -591,8 +600,9 @@ class GlbDoorGoal(private val npc: GlbNpc) : Goal() {
 
 /** Wolf-style small jumps at the current attack target while [GlbNpcAi.leapAtTarget] is on. */
 class GlbLeapGoal(private val npc: GlbNpc) : LeapAtTargetGoal(npc, 0.4f) {
-    override fun canUse(): Boolean = npc.config.ai.leapAtTarget && super.canUse()
-    override fun canContinueToUse(): Boolean = npc.config.ai.leapAtTarget && super.canContinueToUse()
+    override fun canUse(): Boolean = !npc.scriptedMovement && npc.config.ai.leapAtTarget && super.canUse()
+    override fun canContinueToUse(): Boolean =
+        !npc.scriptedMovement && npc.config.ai.leapAtTarget && super.canContinueToUse()
 }
 
 /**
@@ -609,7 +619,7 @@ class GlbReturnHomeGoal(private val npc: GlbNpc) : Goal() {
     private var retryCooldown = 0
 
     override fun canUse(): Boolean {
-        if (!npc.config.ai.returnToStart) return false
+        if (npc.scriptedMovement || !npc.config.ai.returnToStart) return false
         if (retryCooldown > 0) {
             retryCooldown--
             return false
@@ -620,7 +630,7 @@ class GlbReturnHomeGoal(private val npc: GlbNpc) : Goal() {
     }
 
     override fun canContinueToUse(): Boolean =
-        npc.config.ai.returnToStart && !npc.navigation.isDone
+        !npc.scriptedMovement && npc.config.ai.returnToStart && !npc.navigation.isDone
 
     override fun start() {
         val home = npc.homeAnchor() ?: return
@@ -641,9 +651,11 @@ class GlbReturnHomeGoal(private val npc: GlbNpc) : Goal() {
 
 /** Vanilla's avoid-sunlight navigation flag, gated on the Sunlight shelter mode. */
 class GlbRestrictSunGoal(private val npc: GlbNpc) : RestrictSunGoal(npc) {
-    override fun canUse(): Boolean = npc.config.ai.shelter == GlbNpcAi.SHELTER_SUNLIGHT && super.canUse()
+    override fun canUse(): Boolean =
+        !npc.scriptedMovement && npc.config.ai.shelter == GlbNpcAi.SHELTER_SUNLIGHT && super.canUse()
+
     override fun canContinueToUse(): Boolean =
-        npc.config.ai.shelter == GlbNpcAi.SHELTER_SUNLIGHT && super.canContinueToUse()
+        !npc.scriptedMovement && npc.config.ai.shelter == GlbNpcAi.SHELTER_SUNLIGHT && super.canContinueToUse()
 }
 
 /**
@@ -659,7 +671,7 @@ class GlbIndoorShelterGoal(private val npc: GlbNpc) : Goal() {
     private var shelter: BlockPos? = null
 
     override fun canUse(): Boolean {
-        if (npc.config.ai.shelter != GlbNpcAi.SHELTER_DARKNESS) return false
+        if (npc.scriptedMovement || npc.config.ai.shelter != GlbNpcAi.SHELTER_DARKNESS) return false
         val level = npc.level()
         // CNPC: only seek shelter when the sky is dark-ish (night or rain), and only in skylight dimensions.
         if (level.isDay && !level.isRaining) return false
@@ -670,7 +682,7 @@ class GlbIndoorShelterGoal(private val npc: GlbNpc) : Goal() {
         return true
     }
 
-    override fun canContinueToUse(): Boolean = !npc.navigation.isDone
+    override fun canContinueToUse(): Boolean = !npc.scriptedMovement && !npc.navigation.isDone
 
     override fun start() {
         val target = shelter ?: return
@@ -715,7 +727,7 @@ class GlbSunShelterGoal(private val npc: GlbNpc) : Goal() {
     private var shelter: BlockPos? = null
 
     override fun canUse(): Boolean {
-        if (npc.config.ai.shelter != GlbNpcAi.SHELTER_SUNLIGHT) return false
+        if (npc.scriptedMovement || npc.config.ai.shelter != GlbNpcAi.SHELTER_SUNLIGHT) return false
         val level = npc.level()
         if (!level.isDay) return false
         if (!level.canSeeSkyFromBelowWater(npc.blockPosition())) return false
@@ -723,7 +735,7 @@ class GlbSunShelterGoal(private val npc: GlbNpc) : Goal() {
         return true
     }
 
-    override fun canContinueToUse(): Boolean = !npc.navigation.isDone
+    override fun canContinueToUse(): Boolean = !npc.scriptedMovement && !npc.navigation.isDone
 
     override fun start() {
         val target = shelter ?: return

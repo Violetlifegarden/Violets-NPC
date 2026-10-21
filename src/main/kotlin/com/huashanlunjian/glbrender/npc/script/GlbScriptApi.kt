@@ -37,19 +37,75 @@ class GlbScriptNpc(private val npc: GlbNpc) {
         }
     }
 
+    // ---- Actions (layer 1: locomotion, look, teleport, clip override) ----
+    // All server-side. Movement and look stay script-owned until `releaseMovement()`, so a staged scene is not
+    // interrupted by wander/follow/combat; `walkTo` only needs to be called once per leg.
+
+    /** Walks to the point at [speed] (vanilla path speed, 1.0 ≈ walk). AI movement goals pause until `releaseMovement()`. */
+    @JvmOverloads
+    fun walkTo(x: Double, y: Double, z: Double, speed: Double = 1.0) {
+        if (!isFinite(x, y, z) || npc.level().isClientSide) return
+        npc.scriptWalkTo(x, y, z, speed.coerceIn(MIN_MOVE_SPEED, MAX_MOVE_SPEED))
+    }
+
+    /** Stops the current path and holds position; the NPC stays script-owned until `releaseMovement()`. */
+    fun stopMoving() {
+        if (!npc.level().isClientSide) npc.scriptStop()
+    }
+
+    /** Hands locomotion and look back to the NPC's AI (wander/follow/combat resume). */
+    fun releaseMovement() {
+        npc.releaseScriptControl()
+    }
+
+    /** Keeps the head turned toward the point until another look action or `releaseMovement()`. */
+    fun lookAt(x: Double, y: Double, z: Double) {
+        if (!isFinite(x, y, z) || npc.level().isClientSide) return
+        npc.scriptLookAt(x, y, z)
+    }
+
+    /** Keeps the head turned toward [player] until another look action or `releaseMovement()`. */
+    fun lookAtPlayer(player: GlbScriptPlayer) {
+        if (!npc.level().isClientSide) npc.scriptLookAt(player.entity)
+    }
+
+    /** Moves the NPC immediately (server-side teleport, synced to clients). */
+    fun teleport(x: Double, y: Double, z: Double) {
+        if (!isFinite(x, y, z) || npc.level().isClientSide) return
+        npc.navigation.stop()
+        npc.teleportTo(x, y, z)
+    }
+
+    /** Forces a clip by name (case-insensitive). Unknown names fall back to the automatic state machine. */
+    fun playClip(name: String) {
+        if (npc.level().isClientSide) return
+        npc.config.clip = name.trim()
+    }
+
+    /** Returns to the automatic locomotion clip selection. */
+    fun clearClip() {
+        if (npc.level().isClientSide) return
+        npc.config.clip = ""
+    }
+
+    private fun isFinite(x: Double, y: Double, z: Double): Boolean = x.isFinite() && y.isFinite() && z.isFinite()
+
     private companion object {
         const val SAY_RANGE_SQR = 16.0 * 16.0
+        const val MIN_MOVE_SPEED = 0.05
+        /** Vanilla mobs path at ~1.0; anything above this is a scene shortcut, not a walk. */
+        const val MAX_MOVE_SPEED = 5.0
     }
 }
 
 /** The player on the other side of an event (currently only [GlbScriptInteractEvent]). */
-class GlbScriptPlayer(private val player: Player) {
-    fun getUuid(): String = player.uuid.toString()
+class GlbScriptPlayer(@get:JvmSynthetic internal val entity: Player) {
+    fun getUuid(): String = entity.uuid.toString()
 
-    fun getName(): String = player.name.string
+    fun getName(): String = entity.name.string
 
     fun sendMessage(text: String) {
-        if (text.isNotBlank()) player.displayClientMessage(Component.literal(text), false)
+        if (text.isNotBlank()) entity.displayClientMessage(Component.literal(text), false)
     }
 }
 

@@ -103,6 +103,69 @@ fun main() {
     check(demoNpc.said.single() == "Violet: 你好，Steve！") { "example say missing: ${demoNpc.said}" }
     check(demoPlayer.messages.single().startsWith("[demo] interact fired")) { "example sendMessage missing: ${demoPlayer.messages}" }
 
+    // The per-NPC template users copy from has to run as-is too, including its layer-1 action call.
+    val npcExamplePath = java.nio.file.Paths.get("examples/scripts/npc_example.js")
+    check(java.nio.file.Files.isRegularFile(npcExamplePath)) {
+        "per-NPC example missing at ${npcExamplePath.toAbsolutePath()}"
+    }
+    val npcExampleLines = mutableListOf<String>()
+    val npcExample = GlbScriptHost(
+        "npc_example.js",
+        GlbScriptEngines.create(GlbScriptEngines.JAVASCRIPT) ?: error("Nashorn could not create an engine"),
+        listOf(java.nio.file.Files.readString(npcExamplePath)),
+    ) { npcExampleLines += it }
+    val exampleNpc = FakeNpc("Violet")
+    val examplePlayer = FakePlayer("Steve")
+    npcExample.fire("init", FakeEvent(exampleNpc))
+    npcExample.fire("interact", FakeInteractEvent(exampleNpc, examplePlayer))
+    check(!npcExample.errored) { "per-NPC example failed: $npcExampleLines" }
+    check(exampleNpc.actions == listOf("lookAtPlayer(Steve)")) {
+        "per-NPC example lookAtPlayer missing: ${exampleNpc.actions}"
+    }
+    check(examplePlayer.messages.single() == "[Violet] 你好，Steve！") {
+        "per-NPC example sendMessage missing: ${examplePlayer.messages}"
+    }
+
+    // Action API: every layer-1 method is reachable from JS with its documented argument shapes. In particular
+    // walkTo has to accept both 3 (default speed) and 4 arguments, which is why it carries @JvmOverloads.
+    val actionNpc = FakeNpc("Violet")
+    val actions = GlbScriptHost(
+        "actions.js",
+        GlbScriptEngines.create(GlbScriptEngines.JAVASCRIPT) ?: error("Nashorn could not create an engine"),
+        listOf(
+            """
+            function init(event) {
+                var npc = event.getNpc();
+                var player = event.getPlayer();
+                npc.walkTo(1.5, 64, -3.5);
+                npc.walkTo(2, 64, 2, 1.5);
+                npc.stopMoving();
+                npc.lookAt(0, 65, 10);
+                npc.lookAtPlayer(player);
+                npc.playClip("Wave");
+                npc.clearClip();
+                npc.teleport(4, 70, 4);
+                npc.releaseMovement();
+            }
+            """.trimIndent(),
+        ),
+    ) { demoLines += it }
+    actions.fire("init", FakeInteractEvent(actionNpc, FakePlayer("Steve")))
+    check(!actions.errored) { "action API script failed: $demoLines" }
+    check(
+        actionNpc.actions == listOf(
+            "walkTo(1.5,64.0,-3.5,1.0)",
+            "walkTo(2.0,64.0,2.0,1.5)",
+            "stopMoving()",
+            "lookAt(0.0,65.0,10.0)",
+            "lookAtPlayer(Steve)",
+            "playClip(Wave)",
+            "clearClip()",
+            "teleport(4.0,70.0,4.0)",
+            "releaseMovement()",
+        ),
+    ) { "action API dispatch wrong: ${actionNpc.actions}" }
+
     println("scriptSelfTest PASS: engine=" + GlbScriptEngines.JAVASCRIPT + ", events=init/tick/interact, sandbox=no-java")
 }
 
@@ -114,6 +177,7 @@ class FakeEvent(private val npc: FakeNpc) {
 
 class FakeNpc(private val name: String) {
     val said = mutableListOf<String>()
+    val actions = mutableListOf<String>()
 
     fun getUuid(): String = UUID.nameUUIDFromBytes(name.toByteArray()).toString()
 
@@ -125,6 +189,39 @@ class FakeNpc(private val name: String) {
 
     fun say(text: String) {
         said += text
+    }
+
+    @JvmOverloads
+    fun walkTo(x: Double, y: Double, z: Double, speed: Double = 1.0) {
+        actions += "walkTo($x,$y,$z,$speed)"
+    }
+
+    fun stopMoving() {
+        actions += "stopMoving()"
+    }
+
+    fun releaseMovement() {
+        actions += "releaseMovement()"
+    }
+
+    fun lookAt(x: Double, y: Double, z: Double) {
+        actions += "lookAt($x,$y,$z)"
+    }
+
+    fun lookAtPlayer(player: FakePlayer) {
+        actions += "lookAtPlayer(${player.getName()})"
+    }
+
+    fun playClip(name: String) {
+        actions += "playClip($name)"
+    }
+
+    fun clearClip() {
+        actions += "clearClip()"
+    }
+
+    fun teleport(x: Double, y: Double, z: Double) {
+        actions += "teleport($x,$y,$z)"
     }
 }
 

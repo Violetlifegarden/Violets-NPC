@@ -34,7 +34,7 @@ class GlbScriptSubScreen(
         top = (height - PANEL_H) / 2
         labels.clear()
         label(10, 24, "Enabled")
-        label(140, 24, "init / tick / interact · event.getNpc().say(text)", COLOR_DIM)
+        label(140, 24, "init / tick / interact · say / walkTo / lookAt / playClip", COLOR_DIM)
         addRenderableWidget(
             GlbToggleYesNo(left + 70, top + 20, 60, enabled) { value -> enabled = value },
         )
