@@ -15,6 +15,10 @@
 //                            片段名必须是模型里真实存在的 clip（不区分大小写）；写错会回退到自动状态机，
 //                            并在游戏内/日志提示一次可用清单。看清单：AI 页 Animation 控件循环，或 Display·Model Preview。
 //                            setClipSpeed(speed) / syncClip(phase)
+//                      感知：getHealthFraction() / getFactionId() / getFactionName() / getTarget()
+//                            getDistanceTo(other) / canSee(other) / getDimension() / getDayTime()
+//                            isDaytime() / isRaining() / nearbyActors([range]) / nearbyPlayers([range])
+//                            nearby* 返回数组（用 .length 和 [i]，最近的排在前面，默认 16 格，最多 64 格）
 //                      外观：setVisible(bool) / setTint(0xRRGGBB) / clearTint / setGlow(bool)
 //                            setShading("pbr"|"vanilla"|"unlit") / setScale(n) / clearScale
 //                      定时器：startTimer(id,ticks[,repeat]) / stopTimer(id) / isTimerRunning(id)
@@ -57,6 +61,18 @@ function interact(event) {
 }
 
 // 走位 / 动作 / 传送示例（按需取消注释）：
+// 感知示例：按条件分支（谁血少打谁、看到玩家才说话）。
+// function tick(event) {
+//     var npc = event.getNpc();
+//     if (npc.isMoving()) return;
+//     var actors = npc.nearbyActors(12);                     // Array，最近的在前
+//     for (var i = 0; i < actors.length; i++) {
+//         var other = actors[i];
+//         if (other.getHealthFraction() < 0.5 && npc.canSee(other)) npc.attack(other);
+//     }
+//     if (npc.nearbyPlayers(8).length > 0) npc.say("有人来了。");
+// }
+//
 // function interact(event) {
 //     var npc = event.getNpc();
 //     var player = event.getPlayer();

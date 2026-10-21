@@ -1,7 +1,9 @@
 package com.huashanlunjian.glbrender.npc.script
 
 import com.huashanlunjian.glbrender.npc.GlbNpc
+import com.huashanlunjian.glbrender.npc.GlbNpcAdvanced
 import com.huashanlunjian.glbrender.npc.GlbNpcConfig
+import com.huashanlunjian.glbrender.npc.world.GlbNpcWorldData
 import net.minecraft.locale.Language
 import net.minecraft.network.chat.Component
 import net.minecraft.world.InteractionHand
@@ -45,6 +47,85 @@ class GlbScriptNpc(@get:JvmSynthetic internal val npc: GlbNpc) {
             if (player.distanceToSqr(npc) <= SAY_RANGE_SQR) player.displayClientMessage(message, false)
         }
     }
+
+    // ---- Perception (queries) ----
+    // Server-side reads a script branches on: who is nearby, can I see them, how hurt am I, what time is it. Nothing
+    // is cached, so these are safe in any event or stage beat; ranges are clamped so a script cannot scan the world.
+
+    /** Health as a fraction of max health (`0..1`) — the usual "is it worth attacking" test. */
+    fun getHealthFraction(): Double =
+        if (npc.maxHealth <= 0f) 0.0 else (npc.health / npc.maxHealth).toDouble().coerceIn(0.0, 1.0)
+
+    /** World faction id (`0` = none), the same id the Advanced tab assigns. */
+    fun getFactionId(): Int = npc.config.advanced.faction
+
+    /** Display name of the world faction, or `""` when factionless. */
+    fun getFactionName(): String {
+        val id = getFactionId()
+        if (id == GlbNpcAdvanced.FACTION_NONE) return ""
+        val server = npc.level().server ?: return ""
+        return GlbNpcWorldData.get(server).faction(id)?.name ?: ""
+    }
+
+    /** Dimension key, e.g. `minecraft:overworld`. */
+    fun getDimension(): String = npc.level().dimension().location().toString()
+
+    /** Time of day in ticks (`0` = sunrise, `6000` = noon, `18000` = midnight). */
+    fun getDayTime(): Long = Math.floorMod(npc.level().dayTime, TICKS_PER_DAY)
+
+    fun isDaytime(): Boolean = npc.level().isDay
+
+    fun isRaining(): Boolean = npc.level().isRaining
+
+    /** Straight-line distance in blocks to [other]. */
+    fun getDistanceTo(other: GlbScriptNpc): Double = Math.sqrt(npc.distanceToSqr(other.npc))
+
+    /** Straight-line distance in blocks to [player]. */
+    fun getDistanceTo(player: GlbScriptPlayer): Double = Math.sqrt(npc.distanceToSqr(player.entity))
+
+    /** True when nothing solid blocks the line of sight from this NPC to [other]. */
+    fun canSee(other: GlbScriptNpc): Boolean = npc.sensing.hasLineOfSight(other.npc)
+
+    /** True when nothing solid blocks the line of sight from this NPC to [player]. */
+    fun canSee(player: GlbScriptPlayer): Boolean = npc.sensing.hasLineOfSight(player.entity)
+
+    /** Living NPCs within [range] blocks (default 16), nearest first, excluding itself. */
+    @JvmOverloads
+    fun nearbyActors(range: Double = DEFAULT_PERCEPTION_RANGE): Array<GlbScriptNpc> {
+        val r = clampRange(range)
+        if (r <= 0.0) return emptyArray()
+        val rSqr = r * r
+        return npc.level()
+            .getEntitiesOfClass(GlbNpc::class.java, npc.boundingBox.inflate(r)) {
+                it !== npc && it.isAlive && it.distanceToSqr(npc) <= rSqr
+            }
+            .sortedBy { it.distanceToSqr(npc) }
+            .map { GlbScriptNpc(it) }
+            .toTypedArray()
+    }
+
+    /** Living players within [range] blocks (default 16), nearest first. */
+    @JvmOverloads
+    fun nearbyPlayers(range: Double = DEFAULT_PERCEPTION_RANGE): Array<GlbScriptPlayer> {
+        val r = clampRange(range)
+        if (r <= 0.0) return emptyArray()
+        val rSqr = r * r
+        return npc.level().players()
+            .filter { it.isAlive && it.distanceToSqr(npc) <= rSqr }
+            .sortedBy { it.distanceToSqr(npc) }
+            .map { GlbScriptPlayer(it) }
+            .toTypedArray()
+    }
+
+    /** The entity this NPC is currently fighting (an NPC or a player), or null when it has no target. */
+    fun getTarget(): Any? = when (val target = npc.target) {
+        is GlbNpc -> GlbScriptNpc(target)
+        is Player -> GlbScriptPlayer(target)
+        else -> null
+    }
+
+    private fun clampRange(range: Double): Double =
+        if (!range.isFinite()) 0.0 else range.coerceIn(MIN_PERCEPTION_RANGE, MAX_PERCEPTION_RANGE)
 
     // ---- Actions (the behavior vocabulary: locomotion, follow, look, teleport, clip override) ----
     // All server-side. Each action writes an intent into the NPC's GlbNpcBehavior; a movement/look claim pauses the
@@ -251,6 +332,10 @@ class GlbScriptNpc(@get:JvmSynthetic internal val npc: GlbNpc) {
         const val DEFAULT_ATTACK_RANGE = 3.0
         const val MIN_ATTACK_RANGE = 0.5
         const val MAX_ATTACK_RANGE = 6.0
+        const val DEFAULT_PERCEPTION_RANGE = 16.0
+        const val MIN_PERCEPTION_RANGE = 1.0
+        const val MAX_PERCEPTION_RANGE = 64.0
+        private const val TICKS_PER_DAY = 24000L
     }
 }
 
@@ -267,6 +352,10 @@ class GlbScriptPlayer(@get:JvmSynthetic internal val entity: Player) {
     fun getZ(): Double = entity.z
 
     fun getHealth(): Float = entity.health
+
+    /** Health as a fraction of max health (`0..1`). */
+    fun getHealthFraction(): Double =
+        if (entity.maxHealth <= 0f) 0.0 else (entity.health / entity.maxHealth).toDouble().coerceIn(0.0, 1.0)
 
     fun sendMessage(text: String) {
         if (text.isNotBlank()) entity.displayClientMessage(Component.literal(text), false)

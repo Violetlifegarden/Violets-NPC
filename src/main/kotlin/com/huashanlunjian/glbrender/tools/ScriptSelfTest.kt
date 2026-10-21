@@ -382,6 +382,51 @@ fun main() {
     ) { "action API dispatch wrong: ${actionNpc.actions}" }
     check(actionNpc.said == listOf("move ok", "hp ok")) { "health/movement getters wrong: ${actionNpc.said}" }
 
+    // Perception API: branches read the world through getters, and the nearby queries come back as JS-indexable
+    // arrays (Java arrays, not java.util.List — Nashorn gives those `.length` and `[i]` with no conversion step).
+    val perceptNpc = FakeNpc("Violet")
+    val perceptLines = mutableListOf<String>()
+    val percept = GlbScriptHost(
+        "perception.js",
+        GlbScriptEngines.create(GlbScriptEngines.JAVASCRIPT) ?: error("Nashorn could not create an engine"),
+        listOf(
+            """
+            function init(event) {
+                var npc = event.getNpc();
+                var player = event.getPlayer();
+                npc.say("hp " + npc.getHealthFraction());
+                npc.say("faction " + npc.getFactionId() + ":" + npc.getFactionName());
+                npc.say("env " + npc.getDimension() + " " + npc.getDayTime() + " " + npc.isDaytime() + " " + npc.isRaining());
+                var actors = npc.nearbyActors(8);
+                npc.say("actors " + actors.length + " " + actors[0].getDisplayName());
+                npc.say("far " + npc.nearbyActors(0 / 0).length + " " + npc.nearbyActors(999).length);
+                var players = npc.nearbyPlayers();
+                npc.say("players " + players.length + " " + players[0].getName());
+                npc.say("dist " + npc.getDistanceTo(player) + " " + npc.getDistanceTo(actors[0]) + " " + npc.canSee(player) + " " + npc.canSee(actors[0]));
+                var target = npc.getTarget();
+                npc.say("target " + (target === null ? "none" : target.getDisplayName()));
+                npc.say("playerHp " + player.getHealthFraction());
+            }
+            """.trimIndent(),
+        ),
+    ) { perceptLines += it }
+    percept.fire("init", FakeInteractEvent(perceptNpc, FakePlayer("Steve")))
+    check(!percept.errored) { "perception script failed: $perceptLines" }
+    check(
+        perceptNpc.said == listOf(
+            "hp 0.875",
+            "faction 3:Fighters",
+            "env minecraft:overworld 6000 true false",
+            "actors 1 Bob",
+            "far 0 1",
+            "players 1 Alex",
+            // Java doubles arrive as JS numbers, so 4.0 prints as "4" — the value is what matters.
+            "dist 4 2.5 true true",
+            "target Rival",
+            "playerHp 0.5",
+        ),
+    ) { "perception getters wrong: ${perceptNpc.said}" }
+
     // The duel example ships for the exact request that prompted `attack`: two named actors trade blows with dialogue
     // until one is low, then the winner dances. It has to find its cast, run its rounds, and finish without a leak.
     val duelPath = java.nio.file.Paths.get("examples/scripts/duel_demo.js")
@@ -453,6 +498,38 @@ class FakeNpc(private val name: String) {
     fun getHealth(): Float = hp.toFloat()
 
     fun getMaxHealth(): Float = 20.0f
+
+    fun getHealthFraction(): Double = 0.875
+
+    fun getFactionId(): Int = 3
+
+    fun getFactionName(): String = "Fighters"
+
+    fun getDimension(): String = "minecraft:overworld"
+
+    fun getDayTime(): Long = 6000L
+
+    fun isDaytime(): Boolean = true
+
+    fun isRaining(): Boolean = false
+
+    fun getDistanceTo(other: FakeNpc): Double = 2.5
+
+    fun getDistanceTo(player: FakePlayer): Double = 4.0
+
+    fun canSee(other: FakeNpc): Boolean = true
+
+    fun canSee(player: FakePlayer): Boolean = true
+
+    @JvmOverloads
+    fun nearbyActors(range: Double = 16.0): Array<FakeNpc> =
+        if (range.isFinite() && range > 0.0) arrayOf(FakeNpc("Bob")) else emptyArray()
+
+    @JvmOverloads
+    fun nearbyPlayers(range: Double = 16.0): Array<FakePlayer> =
+        if (range.isFinite() && range > 0.0) arrayOf(FakePlayer("Alex")) else emptyArray()
+
+    fun getTarget(): Any? = FakeNpc("Rival")
 
     fun getX(): Double = 0.0
 
@@ -587,6 +664,8 @@ class FakePlayer(private val name: String) {
     fun getY(): Double = 64.0
 
     fun getZ(): Double = -2.0
+
+    fun getHealthFraction(): Double = 0.5
 
     fun sendMessage(text: String) {
         messages += text
