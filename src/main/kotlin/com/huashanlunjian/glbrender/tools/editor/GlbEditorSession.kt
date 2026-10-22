@@ -29,6 +29,8 @@ import top.fifthlight.blazerod.render.api.render.drawScene
 import top.fifthlight.blazerod.render.api.resource.ModelInstance
 import top.fifthlight.blazerod.render.api.resource.RenderScene
 import com.huashanlunjian.glbrender.tools.TimedAnimationContext
+import top.fifthlight.blazerod.render.api.resource.MaterialMode
+import java.awt.Color
 import java.awt.image.BufferedImage
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -65,6 +67,8 @@ class GlbEditorSession(
 
     lateinit var instance: ModelInstance
         private set
+
+    private lateinit var picker: GlbPicker
 
     val renderer: Renderer<*, *> = RendererTypeHolder.vertexShaderTransform.create()
 
@@ -131,10 +135,35 @@ class GlbEditorSession(
         loadedScene.increaseReferenceCount()
         scene = loadedScene
         instance = ModelInstance.Factory.of(loadedScene).also { it.increaseReferenceCount() }
+        // A fresh instance computes world transforms but leaves its skin buffer at identity until a
+        // render-data update runs, and that update only runs while a node is dirty. Without this the
+        // first frame draws raw vertex positions while the tree and the picker already work in joint
+        // space, so the model on screen and the bone under the cursor disagree.
+        instance.clearTransform()
         instance.updateRenderData(0f)
 
         bones = buildTree()
+        picker = GlbPicker(model, scene)
         modelHeight = measureHeight()
+    }
+
+    /** Node index of the bone under a viewport pixel, or null when the ray misses the model. */
+    fun pick(projection: Matrix4fc, view: Matrix4fc, pixelX: Float, pixelY: Float, imageSize: Int): Int? =
+        picker.pick(instance, projection, view, pixelX, pixelY, imageSize)?.nodeIndex
+
+    fun boneLabel(nodeIndex: Int): String = boneName(nodeIndex)
+
+    /**
+     * Colour the bone-region shader paints this node with: a golden-ratio hue walk over the skin slot.
+     * Read-only state built at load, so the EDT may call it too.
+     */
+    fun boneColor(nodeIndex: Int): Color? {
+        val slot = picker.jointSlotOf(nodeIndex) ?: return null
+        val hue = (slot * 0.618033988749895 + 0.13) % 1.0
+        val r = (0.5 + 0.5 * kotlin.math.cos(2.0 * Math.PI * hue)).toFloat()
+        val g = (0.5 + 0.5 * kotlin.math.cos(2.0 * Math.PI * (hue + 0.33))).toFloat()
+        val b = (0.5 + 0.5 * kotlin.math.cos(2.0 * Math.PI * (hue + 0.67))).toFloat()
+        return Color(r, g, b)
     }
 
     /** Bind pose for -1, a fresh clip state for anything else. Edits in the additive layer survive. */
@@ -448,7 +477,7 @@ class EditorTarget(val size: Int, private val session: GlbEditorSession) {
     private val texels = IntArray(size * size)
     private val frameContext = EditorFrameContext()
 
-    fun draw(projection: Matrix4f, view: Matrix4f): BufferedImage {
+    fun draw(projection: Matrix4f, view: Matrix4f, boneRegions: Boolean = false): BufferedImage {
         frameContext.projection.set(projection)
         frameContext.view.set(view)
 
@@ -473,6 +502,17 @@ class EditorTarget(val size: Int, private val session: GlbEditorSession) {
                 Matrix4f(),
                 FULL_BRIGHT,
             )
+            if (boneRegions) {
+                // Same geometry, second pass: the region shader only tests depth (LEQUAL) and does not
+                // write it, so it paints over the shaded model without hiding parts behind it.
+                session.renderer.drawScene(
+                    session.instance,
+                    GlbRenderTarget(colorView, depthView),
+                    Matrix4f(),
+                    FULL_BRIGHT,
+                    materialMode = MaterialMode.BONE_REGION,
+                )
+            }
         } finally {
             Gl.frameContext = previousContext
         }

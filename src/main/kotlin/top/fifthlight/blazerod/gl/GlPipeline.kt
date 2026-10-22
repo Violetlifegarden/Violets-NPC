@@ -18,6 +18,8 @@ class RenderPipeline private constructor(
     val isCullEnabled: Boolean,
     val blendFunction: BlendFunction?,
     val depthWrite: Boolean,
+    /** GL depth function; overlays drawn on top of equal-depth geometry need `GL_LEQUAL`. */
+    val depthCompare: Int,
     val uniforms: Map<String, Uniform>,
     val storageBuffers: List<String>,
     val samplers: List<String>,
@@ -61,6 +63,7 @@ class RenderPipeline private constructor(
         private var isCullEnabled = true
         private var blendFunction: BlendFunction? = null
         private var depthWrite = true
+        private var depthCompare = GL11.GL_LESS
         private val uniforms = LinkedHashMap<String, Uniform>()
         private val storageBuffers = mutableListOf<String>()
         private val samplers = mutableListOf<String>()
@@ -80,6 +83,8 @@ class RenderPipeline private constructor(
         fun withBlend(blend: BlendFunction?) = also { blendFunction = blend }
 
         fun withDepthWrite(enable: Boolean) = also { depthWrite = enable }
+
+        fun withDepthCompare(compare: Int) = also { depthCompare = compare }
 
         fun withSampler(name: String) = also { samplers += name }
 
@@ -107,6 +112,7 @@ class RenderPipeline private constructor(
             isCullEnabled = isCullEnabled,
             blendFunction = blendFunction,
             depthWrite = depthWrite,
+            depthCompare = depthCompare,
             uniforms = uniforms.toMap(),
             storageBuffers = storageBuffers.toList(),
             samplers = samplers.toList(),

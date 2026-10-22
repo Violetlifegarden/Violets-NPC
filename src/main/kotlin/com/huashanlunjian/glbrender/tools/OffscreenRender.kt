@@ -10,6 +10,7 @@ import kotlinx.coroutines.runBlocking
 import org.joml.Matrix4f
 import org.joml.Quaternionf
 import org.joml.Vector3f
+import org.joml.Vector4f
 import org.lwjgl.glfw.Callbacks
 import org.lwjgl.glfw.GLFW
 import org.lwjgl.glfw.GLFWErrorCallback
@@ -21,6 +22,7 @@ import org.lwjgl.system.MemoryUtil
 import top.fifthlight.blazerod.gl.Gl
 import top.fifthlight.blazerod.gl.GlFramebuffers
 import com.huashanlunjian.glbrender.render.RenderSystemFrameContext
+import com.huashanlunjian.glbrender.tools.editor.GlbPicker
 import top.fifthlight.blazerod.gl.GpuTexture
 import top.fifthlight.blazerod.gl.TextureFormat
 import top.fifthlight.blazerod.model.loader.LoadContext
@@ -62,10 +64,12 @@ fun main(args: Array<String>) {
     val outputPath = Path.of(args.getOrNull(1) ?: "build/offscreen-render.png")
     val clipName = args.getOrNull(2)
     val clipTime = args.getOrNull(3)?.toFloatOrNull() ?: 0f
-    // Optional material-mode probe: "vanilla" or "unlit" draws PBR primitives with that fallback material.
+    // Optional material-mode probe: "vanilla" or "unlit" draws PBR primitives with that fallback material,
+    // "bone" draws the editor's bone-region overlay on top of the normal render.
     val materialMode = when (args.getOrNull(4)?.lowercase()) {
         "vanilla" -> MaterialMode.VANILLA
         "unlit" -> MaterialMode.UNLIT
+        "bone" -> MaterialMode.BONE_REGION
         else -> MaterialMode.DEFAULT
     }
     val size = 512
@@ -143,6 +147,9 @@ private suspend fun render(
     println("nodes       = ${scene.nodes.size}")
 
     val instance = ModelInstance.Factory.of(scene)
+    // Same forcing as the editor: fill the skin buffer up front so the draw and the picker see the
+    // joint-space bind pose instead of raw vertex positions.
+    instance.clearTransform()
     instance.updateRenderData(0f)
 
     fun boneY(name: String): String {
@@ -215,22 +222,49 @@ private suspend fun render(
     GL11.glClear(GL11.GL_COLOR_BUFFER_BIT or GL11.GL_DEPTH_BUFFER_BIT)
     GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0)
 
-    // A character rig stands at the origin with +y up and is about head height tall, so the camera looks
-    // at it from a couple of meters away.
-    RenderSystem.setProjectionMatrix(
-        Matrix4f().perspective(Math.toRadians(40.0).toFloat(), 1f, 0.05f, 100f),
-        VertexSorting.DISTANCE_TO_ORIGIN,
-    )
-    RenderSystem.getModelViewStack().set(
-        Matrix4f().lookAt(0f, 0.9f, 2.5f, 0f, 0.9f, 0f, 0f, 1f, 0f)
-    )
+    // A character rig stands at the origin with +y up and is a bit over one and a half meters tall, so
+    // the camera looks at it from a few meters away with the whole bind pose inside the frame.
+    val cameraProjection = Matrix4f().perspective(Math.toRadians(40.0).toFloat(), 1f, 0.05f, 100f)
+    val cameraView = Matrix4f().lookAt(0f, 0.95f, 3.4f, 0f, 0.95f, 0f, 0f, 1f, 0f)
+    RenderSystem.setProjectionMatrix(cameraProjection, VertexSorting.DISTANCE_TO_ORIGIN)
+    RenderSystem.getModelViewStack().set(cameraView)
     // The camera is a couple of meters away, so keep the fog beyond it or everything renders fogged.
     RenderSystem.setShaderFogColor(0.1f, 0.1f, 0.15f)
     RenderSystem.setShaderFogStart(20f)
     RenderSystem.setShaderFogEnd(40f)
     Gl.frameContext = RenderSystemFrameContext
 
+    // Probe click picking without the editor window: the same CPU skinned ray cast the viewport uses.
+    // Names come from the render scene, exactly like the bone tree.
+    val picker = GlbPicker(model, scene)
+    // Independent check: a joint projected to screen must pick geometry that joint deforms.
+    println("bones       = " + scene.nodes.mapNotNull { it.nodeName }.sorted().joinToString())
+    val toScreen = Matrix4f(cameraProjection).mul(cameraView)
+    for (name in listOf("mixamorig_Head", "mixamorig_Spine", "mixamorig_LeftUpLeg", "mixamorig_LeftLeg", "mixamorig_LeftHand", "mixamorig_RightFoot")) {
+        val bone = scene.nodeNameMap.entries.firstOrNull { it.key.equals(name, true) }?.value ?: continue
+        val world = Matrix4f().also { instance.copyNodeWorldTransform(bone.nodeIndex, it) }
+        val clip = Vector4f(world.getTranslation(Vector3f()), 1f).mul(toScreen)
+        if (clip.w <= 0f) continue
+        val px = (clip.x / clip.w + 1f) * 0.5f * size
+        val py = (1f - clip.y / clip.w) * 0.5f * size
+        val hit = picker.pick(instance, cameraProjection, cameraView, px, py, size)
+        val picked = hit?.let { scene.nodes[it.nodeIndex].nodeName ?: "node ${it.nodeIndex}" } ?: "miss"
+        println("pick bone   = %-18s (%3d,%3d) -> %s".format(name, px.toInt(), py.toInt(), picked))
+    }
+
     val renderer = RendererTypeHolder.vertexShaderTransform.create()
+    if (materialMode == MaterialMode.BONE_REGION) {
+        // The editor always layers bone regions over the shaded model, so draw both passes here too;
+        // a bone-only render would come out as washed colours on the background. The first task release
+        // would drop the instance to zero and close it, so hold a reference across both draws.
+        instance.increaseReferenceCount()
+        renderer.drawScene(
+            instance,
+            GlbRenderTarget(colorView, depthView),
+            Matrix4f(),
+            FULL_BRIGHT,
+        )
+    }
     renderer.drawScene(
         instance,
         GlbRenderTarget(colorView, depthView),
@@ -241,21 +275,71 @@ private suspend fun render(
     GL11.glFinish()
 
     val pixels = ByteBuffer.allocateDirect(size * size * 4).order(ByteOrder.nativeOrder())
+    val depths = ByteBuffer.allocateDirect(size * size * 4).order(ByteOrder.nativeOrder())
     GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, framebuffer)
+    GL11.glReadPixels(0, 0, size, size, GL11.GL_DEPTH_COMPONENT, GL11.GL_FLOAT, depths)
     GL11.glReadPixels(0, 0, size, size, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, pixels)
     Gl.checkError("read pixels")
     pixels.rewind()
+    depths.rewind()
+
+    // Picking alignment: the CPU ray hit must land on the surface the GPU actually drew. Compares the
+    // CPU hit depth with the depth buffer at a grid of pixels.
+    run {
+        val viewProj = Matrix4f(cameraProjection).mul(cameraView)
+        val inverse = Matrix4f(viewProj).invert()
+        var compared = 0
+        var matched = 0
+        var cpuOnly = 0
+        var gpuOnly = 0
+        var worst = 0f
+        for (py in 0 until size step 16) {
+            for (px in 0 until size step 16) {
+                val gpuDepth = depths.getFloat(((size - 1 - py) * size + px) * 4)
+                val hit = picker.pick(instance, cameraProjection, cameraView, px + 0.5f, py + 0.5f, size)
+                val drawnHere = gpuDepth < 1f
+                if (drawnHere && hit == null) gpuOnly++
+                if (!drawnHere && hit != null) cpuOnly++
+                if (drawnHere && hit != null) {
+                    val ndcX = 2f * (px + 0.5f) / size - 1f
+                    val ndcY = 1f - 2f * (py + 0.5f) / size
+                    val near = Vector4f(ndcX, ndcY, -1f, 1f).mul(inverse).let { Vector3f(it.x / it.w, it.y / it.w, it.z / it.w) }
+                    val far = Vector4f(ndcX, ndcY, 1f, 1f).mul(inverse).let { Vector3f(it.x / it.w, it.y / it.w, it.z / it.w) }
+                    val dir = Vector3f(far).sub(near).normalize()
+                    val point = Vector3f(near).add(dir.mul(hit.distance))
+                    val clip = Vector4f(point, 1f).mul(viewProj)
+                    val depth = 0.5f * (clip.z / clip.w) + 0.5f
+                    val error = kotlin.math.abs(depth - gpuDepth)
+                    if (error > worst) worst = error
+                    compared++
+                    if (error < 0.002f) matched++
+                }
+            }
+        }
+        println(
+            "depth align = compared=%d matched=%d cpuOnly=%d gpuOnly=%d worstErr=%f"
+                .format(compared, matched, cpuOnly, gpuOnly, worst)
+        )
+    }
 
     val image = NativeImage(NativeImage.Format.RGBA, size, size, false)
     // glReadPixels starts at the bottom left, PNG at the top left.
     val firstPixel = IntArray(4) { pixels.get(it).toInt() and 0xFF }
     var drawn = 0
+    var minX = size
+    var maxX = -1
+    var minY = size
+    var maxY = -1
     for (y in 0 until size) {
         val row = (size - 1 - y) * size * 4
         for (x in 0 until size) {
             val o = row + x * 4
             if ((0 until 3).any { pixels.get(o + it).toInt() and 0xFF != firstPixel[it] }) {
                 drawn++
+                if (x < minX) minX = x
+                if (x > maxX) maxX = x
+                if (y < minY) minY = y
+                if (y > maxY) maxY = y
             }
             image.setPixelRGBA(
                 x, y,
@@ -272,6 +356,7 @@ private suspend fun render(
 
     println("written     = ${outputPath.toAbsolutePath()}")
     println("pixels      = $drawn / ${size * size}")
+    println("bbox        = x[$minX,$maxX] y[$minY,$maxY]")
 }
 
 /**

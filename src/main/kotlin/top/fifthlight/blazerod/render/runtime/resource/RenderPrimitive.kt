@@ -24,6 +24,8 @@ class RenderPrimitive(
     val vanillaMaterial: RenderMaterial<*>? = null,
     /** Flat (unlit) alternative for a PBR primitive: the pre-lighting appearance, still using the same vertex data. */
     val unlitMaterial: RenderMaterial<*>? = null,
+    /** Bone-region debug alternative (editor only): same vertex data, no textures. */
+    val boneRegionMaterial: RenderMaterial<*>? = null,
     val targets: Targets?,
     val targetGroups: List<MorphTargetGroup>,
 ) : AbstractRefCount() {
@@ -36,6 +38,7 @@ class RenderPrimitive(
         material.increaseReferenceCount()
         vanillaMaterial?.increaseReferenceCount()
         unlitMaterial?.increaseReferenceCount()
+        boneRegionMaterial?.increaseReferenceCount()
         if (targetGroups.isEmpty()) {
             require(targets == null) { "Empty target groups with non-empty targets" }
         } else {
@@ -50,6 +53,7 @@ class RenderPrimitive(
     fun materialFor(materialMode: Int): RenderMaterial<*> = when (materialMode) {
         MaterialMode.UNLIT -> unlitMaterial ?: material
         MaterialMode.VANILLA -> vanillaMaterial ?: material
+        MaterialMode.BONE_REGION -> boneRegionMaterial ?: material
         else -> material
     }
 
@@ -90,6 +94,7 @@ class RenderPrimitive(
         material.decreaseReferenceCount()
         vanillaMaterial?.decreaseReferenceCount()
         unlitMaterial?.decreaseReferenceCount()
+        boneRegionMaterial?.decreaseReferenceCount()
         targets?.apply {
             position.close()
             color.close()

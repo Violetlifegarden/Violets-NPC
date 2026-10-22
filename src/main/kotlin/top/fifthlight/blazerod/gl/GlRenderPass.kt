@@ -56,6 +56,7 @@ class RenderPass private constructor(
         setBlend(pipeline.blendFunction)
         // Alpha-blended geometry must not occlude what is drawn after it; the state is restored on close.
         GL11.glDepthMask(pipeline.depthWrite)
+        GL11.glDepthFunc(pipeline.depthCompare)
         if (pipeline.isCullEnabled) {
             GL11.glEnable(GL11.GL_CULL_FACE)
             GL11.glCullFace(GL11.GL_BACK)
@@ -263,6 +264,7 @@ class RenderPass private constructor(
         private val cull: Boolean,
         private val depthTest: Boolean,
         private val depthWrite: Boolean,
+        private val depthFunc: Int,
         private val srcRgb: Int,
         private val dstRgb: Int,
         private val srcAlpha: Int,
@@ -286,6 +288,7 @@ class RenderPass private constructor(
             if (cull) GL11.glEnable(GL11.GL_CULL_FACE) else GL11.glDisable(GL11.GL_CULL_FACE)
             if (depthTest) GL11.glEnable(GL11.GL_DEPTH_TEST) else GL11.glDisable(GL11.GL_DEPTH_TEST)
             GL11.glDepthMask(depthWrite)
+            GL11.glDepthFunc(depthFunc)
         }
     }
 
@@ -315,6 +318,7 @@ class RenderPass private constructor(
                 cull = GL11.glIsEnabled(GL11.GL_CULL_FACE),
                 depthTest = GL11.glIsEnabled(GL11.GL_DEPTH_TEST),
                 depthWrite = GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK),
+                depthFunc = GL11.glGetInteger(GL11.GL_DEPTH_FUNC),
                 srcRgb = GL11.glGetInteger(GL14.GL_BLEND_SRC_RGB),
                 dstRgb = GL11.glGetInteger(GL14.GL_BLEND_DST_RGB),
                 srcAlpha = GL11.glGetInteger(GL14.GL_BLEND_SRC_ALPHA),

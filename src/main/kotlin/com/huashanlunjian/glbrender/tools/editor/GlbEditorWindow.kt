@@ -31,6 +31,7 @@ import javax.swing.SwingConstants
 import javax.swing.Timer
 import javax.swing.tree.DefaultMutableTreeNode
 import javax.swing.tree.DefaultTreeModel
+import javax.swing.tree.TreePath
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.roundToInt
@@ -75,6 +76,14 @@ class EditorUiState {
     @Volatile var saveEpoch: Int = 0
     @Volatile var savePath: String = ""
     @Volatile var status: String = " "
+
+    /** A click on the viewport: pixel inside the render, in render pixels. Consumed like a seek. */
+    @Volatile var pickX: Float = 0f
+    @Volatile var pickY: Float = 0f
+    @Volatile var pickEpoch: Int = 0
+    /** Bumped by the GL thread after a viewport click picked a bone, so the tree can follow. */
+    @Volatile var selectionEpoch: Int = 0
+    @Volatile var boneRegions: Boolean = false
 }
 
 /** The editor's frame: viewport, clip picker, transport, hierarchy and the keyframe controls. Construct on the EDT. */
@@ -87,11 +96,22 @@ class EditorWindow(
     private var syncingDuration = false
     private var appliedLiveEpoch = -1
     private var appliedKeyEpoch = -1
+    private var appliedSelectionEpoch = -1
 
     private val slider = JSlider(0, 1000, 0)
     private val timeLabel = JLabel("0.00 / 0.00 s")
     private val playButton = JButton("暂停")
     private val boneLabel = JLabel("未选择骨骼")
+    private val boneSwatch = JPanel().apply {
+        preferredSize = Dimension(12, 12)
+        minimumSize = Dimension(12, 12)
+        maximumSize = Dimension(12, 12)
+        border = BorderFactory.createLineBorder(Color.DARK_GRAY)
+        isVisible = false
+    }
+    private val boneModeButton = JButton()
+    private var boneTree: JTree? = null
+    private val treePaths = HashMap<Int, TreePath>()
     private val statusLabel = JLabel(" ")
     private val keyModel = DefaultListModel<String>()
     private val keyList = JList(keyModel)
@@ -171,6 +191,23 @@ class EditorWindow(
                 )
             }
         }
+
+        if (state.selectionEpoch != appliedSelectionEpoch) {
+            appliedSelectionEpoch = state.selectionEpoch
+            // A viewport click selected a bone on the GL thread; pull the tree and the sliders along.
+            val tree = boneTree
+            val path = treePaths[state.selectedNode]
+            if (tree != null && path != null) {
+                tree.selectionPath = path
+                tree.scrollPathToVisible(path)
+            } else {
+                boneLabel.text = state.selectedBone.ifEmpty { "未选择骨骼" }
+            }
+        }
+
+        val swatch = if (state.selectedNode >= 0) session.boneColor(state.selectedNode) else null
+        boneSwatch.isVisible = swatch != null
+        if (swatch != null) boneSwatch.background = swatch
 
         if (!syncingDuration) {
             val shown = (durationSpinner.value as Number).toFloat()
@@ -264,7 +301,16 @@ class EditorWindow(
                 state.targetY = session.suggestedTargetY()
             }
         })
-        panel.add(hint("左键拖动旋转 · 滚轮缩放"))
+        panel.add(hint("左键拖动旋转 · 滚轮缩放 · 单击模型选中骨骼"))
+
+        boneModeButton.text = boneModeText()
+        boneModeButton.alignmentX = LEFT_ALIGNMENT
+        boneModeButton.addActionListener {
+            state.boneRegions = !state.boneRegions
+            boneModeButton.text = boneModeText()
+        }
+        panel.add(boneModeButton)
+        panel.add(hint("骨骼区域：每种颜色是一根骨骼的蒙皮范围"))
 
         panel.add(heading("骨骼"))
         val tree = buildBoneTree()
@@ -274,8 +320,12 @@ class EditorWindow(
             preferredSize = Dimension(PANEL_WIDTH, 120)
             maximumSize = Dimension(Int.MAX_VALUE, 120)
         })
-        boneLabel.alignmentX = LEFT_ALIGNMENT
-        panel.add(boneLabel)
+        panel.add(JPanel(BorderLayout(6, 0)).apply {
+            alignmentX = LEFT_ALIGNMENT
+            maximumSize = Dimension(Int.MAX_VALUE, 20)
+            add(boneSwatch, BorderLayout.WEST)
+            add(boneLabel, BorderLayout.CENTER)
+        })
 
         panel.add(heading("叠加旋转（关键帧）"))
         panel.add(hint("拖滑条摆姿势，再点「添加关键帧」"))
@@ -368,7 +418,7 @@ class EditorWindow(
             parent.add(node)
             parents.add(row.depth to node)
         }
-        return JTree(DefaultTreeModel(root)).apply {
+        val tree = JTree(DefaultTreeModel(root)).apply {
             isRootVisible = false
             showsRootHandles = true
             // A rig is mostly hidden behind its first root otherwise; open the whole hierarchy once.
@@ -386,7 +436,20 @@ class EditorWindow(
                 boneLabel.text = if (selectable) "${bone!!.label}  #${bone.nodeIndex}" else "未选择骨骼"
             }
         }
+        // Every row is expanded, so a row index equals the path a node index maps to; a viewport pick
+        // uses this to select the matching row without walking the hierarchy again.
+        treePaths.clear()
+        for (row in 0 until tree.rowCount) {
+            val path = tree.getPathForRow(row) ?: continue
+            val bone = ((path.lastPathComponent as? DefaultMutableTreeNode)?.userObject as? BoneNode)?.row
+                ?: continue
+            if (bone.nodeIndex >= 0) treePaths.putIfAbsent(bone.nodeIndex, path)
+        }
+        boneTree = tree
+        return tree
     }
+
+    private fun boneModeText(): String = if (state.boneRegions) "骨骼区域：开" else "骨骼区域：关"
 
     private class BoneNode(val row: BoneRow) {
         override fun toString(): String =
@@ -443,6 +506,7 @@ class EditorWindow(
 private class ViewportPanel(private val state: EditorUiState) : JPanel() {
     private var lastX = 0
     private var lastY = 0
+    private var dragged = 0f
 
     init {
         background = Color(0x1A, 0x1A, 0x20)
@@ -451,6 +515,13 @@ private class ViewportPanel(private val state: EditorUiState) : JPanel() {
             override fun mousePressed(e: MouseEvent) {
                 lastX = e.x
                 lastY = e.y
+                dragged = 0f
+            }
+
+            override fun mouseReleased(e: MouseEvent) {
+                // A press that barely moved is a click, not an orbit; picking on release keeps both
+                // gestures on the same button.
+                if (e.button == MouseEvent.BUTTON1 && dragged < CLICK_SLOP_PIXELS) pickAt(e.x, e.y)
             }
         })
         addMouseMotionListener(object : MouseAdapter() {
@@ -459,6 +530,7 @@ private class ViewportPanel(private val state: EditorUiState) : JPanel() {
                 val dy = e.y - lastY
                 lastX = e.x
                 lastY = e.y
+                dragged += abs(dx) + abs(dy)
                 state.yawDeg -= dx * ORBIT_DEGREES_PER_PIXEL
                 state.pitchDeg = (state.pitchDeg + dy * ORBIT_DEGREES_PER_PIXEL).coerceIn(-85f, 85f)
             }
@@ -470,6 +542,20 @@ private class ViewportPanel(private val state: EditorUiState) : JPanel() {
             }
         })
         Timer(16) { repaint() }.start()
+    }
+
+    /** Turns a viewport click into a pixel of the (letterboxed) render the GL thread picked. */
+    private fun pickAt(x: Int, y: Int) {
+        val image = state.image ?: return
+        val scale = minOf(width.toFloat() / image.width, height.toFloat() / image.height)
+        val left = (width - image.width * scale) / 2f
+        val top = (height - image.height * scale) / 2f
+        val imageX = (x - left) / scale
+        val imageY = (y - top) / scale
+        if (imageX < 0f || imageY < 0f || imageX >= image.width || imageY >= image.height) return
+        state.pickX = imageX
+        state.pickY = imageY
+        state.pickEpoch++
     }
 
     override fun paintComponent(g: Graphics) {
@@ -490,5 +576,8 @@ private class ViewportPanel(private val state: EditorUiState) : JPanel() {
 
     private companion object {
         const val ORBIT_DEGREES_PER_PIXEL = 0.4f
+
+        /** Total pointer travel below which a press-and-release counts as a click rather than an orbit. */
+        const val CLICK_SLOP_PIXELS = 4f
     }
 }

@@ -130,6 +130,15 @@ class SceneReconstructor private constructor(private val info: GpuLoadModelLoadI
                     val unlitMaterial = (materialInfo as? MaterialLoadInfo.Pbr)?.let {
                         loadUnlitAlternative(it)
                     }
+                    // Built from the final material rather than the glTF description so every primitive gets one,
+                    // whatever loader produced it. The vertex layout must match the buffer the primitive uses.
+                    val boneRegionMaterial = RenderMaterial.BoneRegion(
+                        name = material.name,
+                        doubleSided = material.doubleSided,
+                        skinned = material.skinned,
+                        morphed = material.morphed,
+                        normalLayout = material !is RenderMaterial.Unlit,
+                    )
                     val targets =
                         primitiveInfo.morphedPrimitiveIndex?.let { index -> info.morphTargetInfos[index].await() }
                     PrimitiveComponent(
@@ -143,6 +152,7 @@ class SceneReconstructor private constructor(private val info: GpuLoadModelLoadI
                             material = material,
                             vanillaMaterial = vanillaMaterial,
                             unlitMaterial = unlitMaterial,
+                            boneRegionMaterial = boneRegionMaterial,
                             targets = targets?.let {
                                 RenderPrimitive.Targets(
                                     position = it.position,

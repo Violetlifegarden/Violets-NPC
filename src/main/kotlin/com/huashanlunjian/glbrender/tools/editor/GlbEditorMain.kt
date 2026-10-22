@@ -109,6 +109,7 @@ private fun runWindow(session: GlbEditorSession, target: EditorTarget, requested
     var appliedAddKey = 0
     var appliedRemoveKey = 0
     var appliedSave = 0
+    var appliedPick = 0
     var lastPublishedTime = Float.NaN
     val euler = FloatArray(3)
 
@@ -205,7 +206,21 @@ private fun runWindow(session: GlbEditorSession, target: EditorTarget, requested
 
         val projection = session.projection()
         val view = session.cameraView(ui.yawDeg, ui.pitchDeg, ui.distance, ui.targetY)
-        ui.image = target.draw(projection, view)
+
+        if (ui.pickEpoch != appliedPick) {
+            appliedPick = ui.pickEpoch
+            val node = session.pick(projection, view, ui.pickX, ui.pickY, target.size)
+            if (node != null && node >= 0) {
+                ui.selectedNode = node
+                ui.selectedBone = session.boneLabel(node)
+                ui.selectionEpoch++
+                ui.status = "已选中 ${ui.selectedBone}"
+            } else {
+                ui.status = "未命中模型"
+            }
+        }
+
+        ui.image = target.draw(projection, view, ui.boneRegions)
 
         val spent = System.nanoTime() - frameStart
         val remaining = FRAME_NANOS - spent

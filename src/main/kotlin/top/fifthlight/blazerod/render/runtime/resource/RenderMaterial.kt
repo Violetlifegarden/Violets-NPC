@@ -174,4 +174,50 @@ sealed class RenderMaterial<Desc : RenderMaterial.Descriptor> : AbstractRefCount
             name = "vanilla",
         )
     }
+
+    /**
+     * Debug/authoring view: paints each skin region with the colour of the joint that dominates it, ignoring
+     * textures and lighting. Every primitive gets one built at load time; a task switches the whole scene to
+     * it through [top.fifthlight.blazerod.render.api.resource.MaterialMode.BONE_REGION].
+     *
+     * Alpha-blended on purpose: the editor draws it as a pass over the normal render, so bone boundaries stay
+     * visible without losing the model underneath.
+     */
+    class BoneRegion(
+        override val name: String?,
+        override val doubleSided: Boolean = false,
+        override val skinned: Boolean = false,
+        override val morphed: Boolean = false,
+        /**
+         * Mirror the source material's vertex layout. The PBR/Vanilla layouts carry a normal between the UVs
+         * and the joints, so the stride differs from the Unlit one; picking the wrong one misreads every joint.
+         */
+        val normalLayout: Boolean = true,
+    ) : RenderMaterial<BoneRegion.Descriptor>() {
+        override val baseColor: RgbaColor = RgbaColor(1f, 1f, 1f, 1f)
+
+        override val baseColorTexture: RenderTexture = RenderTexture.WHITE_RGBA_TEXTURE
+
+        override val alphaMode: AlphaMode = AlphaMode.BLEND
+
+        override val alphaCutoff: Float = .5f
+
+        override val descriptor
+            get() = Descriptor
+
+        override val vertexFormat: GlbVertexFormat
+            get() = when {
+                skinned && normalLayout -> GlbVertexFormats.POSITION_COLOR_TEXTURE_NORMAL_JOINT_WEIGHT
+                skinned -> GlbVertexFormats.POSITION_COLOR_TEXTURE_JOINT_WEIGHT
+                normalLayout -> GlbVertexFormats.POSITION_COLOR_TEXTURE_NORMAL
+                else -> GlbVertexFormats.POSITION_COLOR_TEXTURE
+            }
+
+        override fun onClosed() = Unit
+
+        companion object Descriptor : RenderMaterial.Descriptor(
+            id = 4,
+            name = "bone_region",
+        )
+    }
 }

@@ -1,5 +1,6 @@
 package top.fifthlight.blazerod.render.runtime.renderer
 
+import org.lwjgl.opengl.GL11
 import top.fifthlight.blazerod.gl.GlbId
 import top.fifthlight.blazerod.gl.TextureFormat
 import top.fifthlight.blazerod.gl.GpuBufferSlice
@@ -287,6 +288,22 @@ class VertexShaderTransformRenderer private constructor() :
                             withUniform("VanillaData", UniformType.UNIFORM_BUFFER)
                             withUniform("Lighting", UniformType.UNIFORM_BUFFER)
                         }
+
+                        is RenderMaterial.BoneRegion -> {
+                            withLocation(
+                                GlbId.fromNamespaceAndPath(
+                                    "blazerod",
+                                    "bone_region" + pipelineInfo.nameSuffix()
+                                )
+                            )
+
+                            withVertexShader(GlbId.fromNamespaceAndPath("blazerod", "core/bone_region"))
+                            withFragmentShader(GlbId.fromNamespaceAndPath("blazerod", "core/bone_region"))
+                            withBlend(if (pipelineInfo.blended) BlendFunction.TRANSLUCENT else null)
+                            withDepthWrite(!pipelineInfo.blended)
+                            // This material layers over the shaded pass, which wrote the same depth values.
+                            withDepthCompare(GL11.GL_LEQUAL)
+                        }
                     }
                 }.build()
             }
@@ -443,6 +460,8 @@ class VertexShaderTransformRenderer private constructor() :
                         alphaCutoff = material.alphaCutoff
                     }
                 }
+
+                is RenderMaterial.BoneRegion -> {}
             }
 
             val pipeline = getPipeline(material = material, instanced = false)
@@ -494,6 +513,8 @@ class VertexShaderTransformRenderer private constructor() :
                         bindSampler("SamplerOverlay", Gl.samplers.overlay)
                         setUniform("Lighting", LightingUniformBuffer.writeLevel())
                     }
+
+                    is RenderMaterial.BoneRegion -> {}
                 }
 
                 if (BlazeRod.debug) {
@@ -664,6 +685,8 @@ class VertexShaderTransformRenderer private constructor() :
                         alphaCutoff = material.alphaCutoff
                     }
                 }
+
+                is RenderMaterial.BoneRegion -> {}
             }
 
             val pipeline = getPipeline(material = material, instanced = true)
@@ -715,6 +738,8 @@ class VertexShaderTransformRenderer private constructor() :
                         bindSampler("SamplerOverlay", Gl.samplers.overlay)
                         setUniform("Lighting", LightingUniformBuffer.writeLevel())
                     }
+
+                    is RenderMaterial.BoneRegion -> {}
                 }
 
                 if (BlazeRod.debug) {
