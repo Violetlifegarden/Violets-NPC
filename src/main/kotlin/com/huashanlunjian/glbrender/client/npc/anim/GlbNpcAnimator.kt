@@ -19,8 +19,8 @@ import top.fifthlight.blazerod.render.api.resource.ModelInstance
 import top.fifthlight.blazerod.render.api.resource.RenderScene
 import top.fifthlight.blazerod.render.runtime.animation.AnimationItemImpl
 import top.fifthlight.blazerod.render.runtime.animation.AnimationItemInstanceImpl
-import top.fifthlight.blazerod.render.runtime.animation.CrossfadeAnimationItemInstance
-import top.fifthlight.blazerod.render.runtime.animation.CrossfadeAnimationState
+import top.fifthlight.blazerod.render.runtime.animation.InertializationAnimationItemInstance
+import top.fifthlight.blazerod.render.runtime.animation.InertializationAnimationState
 import kotlin.math.PI
 
 /**
@@ -64,9 +64,9 @@ class NpcAnimRuntime {
     /** Id of the table row the base clip came from; preview playback has none. Drives one-shot completion. */
     internal var baseStateId: String? = null
 
-    /** In-flight transition from the previous base state; both are null once the blend has finished. */
-    internal var fadeItem: CrossfadeAnimationItemInstance? = null
-    internal var fadeState: CrossfadeAnimationState? = null
+    /** In-flight transition from the previous base state; both are null once the offset has settled. */
+    internal var fadeItem: InertializationAnimationItemInstance? = null
+    internal var fadeState: InertializationAnimationState? = null
 
     /** A PLAY_ONCE row that ran to its end, skipped by selection until its predicate stops matching. */
     internal var suppressedOneShot: String? = null
@@ -138,10 +138,12 @@ object GlbNpcAnimator {
     private const val MIXAMO_PREFIX = "mixamorig_"
 
     /**
-     * Seconds a base-state switch blends over. TLM/GeckoLib's stock transition is 0.2-0.3s; a quarter second reads
-     * smooth at 20 TPS without delaying reactions noticeably.
+     * Inertialization half-life for a base-state switch. The pose difference left over at the switch decays with a
+     * critically damped spring, envelope `(1 + 2t/h) e^(-2t/h)`: a small difference (idle variant) is gone in two
+     * frames, a large one (walk -> attack) is visually settled in about a third of a second, and there is no fixed
+     * blend length that makes both look the same. Longer reads as floaty, shorter pops on large pose changes.
      */
-    private const val CROSSFADE_SECONDS = 0.25f
+    private const val INERTIALIZATION_HALF_LIFE = 0.12f
 
     /** Mixamo bone names for the tags the head/upper-body layers need. Mirrors the player pose driver's resolver. */
     private val MIXAMO_NAMES = mapOf(
@@ -215,9 +217,8 @@ object GlbNpcAnimator {
         if (clip !== runtime.baseClip || loop != runtime.baseLoop || runtime.baseState == null) {
             val previousItem = runtime.baseItem
             val previousState = runtime.baseState
-            // Clear every animated transform on a state switch so bones that neither clip touches fall back to the
-            // bind pose instead of keeping an older clip's last pose. Both endpoints rewrite their own bones from
-            // the cleared state on this same frame, so starting the fade does not pop.
+            // Drop the layers above ABSOLUTE so leftovers of the previous state (head look) do not survive the
+            // switch. The captured offset restores the outgoing pose on this same frame, so the switch does not pop.
             instance.clearTransform()
             val context = NpcAnimationContext(entity, gameTick, partialTick)
             val itemInstance = AnimationItemInstance.Factory.of(clip)
@@ -229,14 +230,19 @@ object GlbNpcAnimator {
             runtime.baseState = animState
             runtime.fadeItem = null
             runtime.fadeState = null
-            // Blend from the state that was on screen. Starting from the already-running source state (instead of
-            // creating a fresh one) keeps its phase, so walk -> sprint does not restart the walk at frame zero.
-            // Mid-fade, `previousState` is the interrupted fade's target, i.e. the pose it was heading to.
+            // Carry the pose that was on screen into a decaying offset. Sampling the already-running source state
+            // (instead of creating a fresh one) keeps its phase and velocity, so walk -> sprint continues the walk
+            // rather than restarting it. Mid-transition, `previousState` is the interrupted transition's target.
             if (previousItem is AnimationItemInstanceImpl && itemInstance is AnimationItemInstanceImpl &&
                 previousState != null
             ) {
-                runtime.fadeItem = CrossfadeAnimationItemInstance(previousItem, itemInstance, CROSSFADE_SECONDS)
-                runtime.fadeState = CrossfadeAnimationState(previousState, animState, context, CROSSFADE_SECONDS)
+                val transition = InertializationAnimationItemInstance(
+                    previousItem,
+                    itemInstance,
+                    INERTIALIZATION_HALF_LIFE,
+                )
+                runtime.fadeItem = transition
+                runtime.fadeState = transition.createState(context, previousState, animState)
             }
             runtime.actionClip = null
             runtime.actionItem = null
@@ -273,7 +279,8 @@ object GlbNpcAnimator {
         val fadeItem = runtime.fadeItem
         val fadeState = runtime.fadeState
         if (fadeItem != null && fadeState != null) {
-            // The fade state advances both endpoint clips, so the outgoing animation keeps moving while it fades.
+            // The transition keeps the incoming clip advancing on its own; the outgoing pose is already captured as
+            // an offset, so it does not need to keep playing.
             fadeState.updateTime(playContext)
             fadeItem.apply(instance, fadeItem.update(playContext, fadeState))
             if (fadeState.elapsedTime >= fadeState.duration) {
