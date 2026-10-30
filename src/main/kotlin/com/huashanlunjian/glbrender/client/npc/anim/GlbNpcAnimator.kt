@@ -146,21 +146,34 @@ object GlbNpcAnimator {
      */
     private const val INERTIALIZATION_HALF_LIFE = 0.12f
 
-    /** Mixamo bone names for the tags the head/upper-body layers need. Mirrors the player pose driver's resolver. */
+    /**
+     * The standard Mixamo skeleton, the one naming scheme every rig in `models/` is expected to carry. A tag maps to
+     * one or more candidate names: stock Mixamo calls the third spine link "Spine1"/"Spine2", while arms.glb — and
+     * therefore every baked clip — calls them "Chest" and folds Spine2 away. Both forms resolve.
+     */
     private val MIXAMO_NAMES = mapOf(
-        HumanoidTag.HEAD to "Head",
-        HumanoidTag.NECK to "Neck",
-        HumanoidTag.SPINE to "Spine",
-        HumanoidTag.CHEST to "Spine1",
-        HumanoidTag.UPPER_CHEST to "Spine2",
-        HumanoidTag.LEFT_SHOULDER to "LeftShoulder",
-        HumanoidTag.LEFT_UPPER_ARM to "LeftArm",
-        HumanoidTag.LEFT_LOWER_ARM to "LeftForeArm",
-        HumanoidTag.LEFT_HAND to "LeftHand",
-        HumanoidTag.RIGHT_SHOULDER to "RightShoulder",
-        HumanoidTag.RIGHT_UPPER_ARM to "RightArm",
-        HumanoidTag.RIGHT_LOWER_ARM to "RightForeArm",
-        HumanoidTag.RIGHT_HAND to "RightHand",
+        HumanoidTag.HIPS to listOf("Hips"),
+        HumanoidTag.SPINE to listOf("Spine"),
+        HumanoidTag.CHEST to listOf("Chest", "Spine1"),
+        HumanoidTag.UPPER_CHEST to listOf("UpperChest", "Spine2"),
+        HumanoidTag.NECK to listOf("Neck"),
+        HumanoidTag.HEAD to listOf("Head"),
+        HumanoidTag.LEFT_SHOULDER to listOf("LeftShoulder"),
+        HumanoidTag.LEFT_UPPER_ARM to listOf("LeftArm"),
+        HumanoidTag.LEFT_LOWER_ARM to listOf("LeftForeArm"),
+        HumanoidTag.LEFT_HAND to listOf("LeftHand"),
+        HumanoidTag.RIGHT_SHOULDER to listOf("RightShoulder"),
+        HumanoidTag.RIGHT_UPPER_ARM to listOf("RightArm"),
+        HumanoidTag.RIGHT_LOWER_ARM to listOf("RightForeArm"),
+        HumanoidTag.RIGHT_HAND to listOf("RightHand"),
+        HumanoidTag.LEFT_UPPER_LEG to listOf("LeftUpLeg"),
+        HumanoidTag.LEFT_LOWER_LEG to listOf("LeftLeg"),
+        HumanoidTag.LEFT_FOOT to listOf("LeftFoot"),
+        HumanoidTag.LEFT_TOES to listOf("LeftToeBase"),
+        HumanoidTag.RIGHT_UPPER_LEG to listOf("RightUpLeg"),
+        HumanoidTag.RIGHT_LOWER_LEG to listOf("RightLeg"),
+        HumanoidTag.RIGHT_FOOT to listOf("RightFoot"),
+        HumanoidTag.RIGHT_TOES to listOf("RightToeBase"),
     )
 
     /**
@@ -591,16 +604,21 @@ object GlbNpcAnimator {
 
     /**
      * Resolves a humanoid bone for rigs that do not carry GLB humanoid tags: humanoid tag first, then VRM/PMX bone
-     * names, then the Mixamo naming scheme (`mixamorig:Head` etc.).
+     * names, then the Mixamo naming scheme (`mixamorig:Head` etc.). This is the ONE bone resolver — the NPC animator,
+     * the player pose driver and the held-item pass all go through it, so every rig binds the same way.
      */
     fun resolveBone(scene: RenderScene, tag: HumanoidTag): Int? {
         scene.humanoidTagMap[tag]?.let { return it.nodeIndex }
         tag.vrmName?.let { scene.nodeNameMap[it] }?.let { return it.nodeIndex }
         tag.pmxEnglish?.let { scene.nodeNameMap[it] }?.let { return it.nodeIndex }
-        val mixamoName = MIXAMO_NAMES[tag] ?: return null
-        return scene.nodeNameMap.entries.firstOrNull { (name, _) ->
-            isMixamoBoneNamed(name, mixamoName)
-        }?.value?.nodeIndex
+        val candidates = MIXAMO_NAMES[tag] ?: return null
+        for (candidate in candidates) {
+            val node = scene.nodeNameMap.entries.firstOrNull { (name, _) ->
+                isMixamoBoneNamed(name, candidate)
+            }?.value
+            if (node != null) return node.nodeIndex
+        }
+        return null
     }
 
     /**

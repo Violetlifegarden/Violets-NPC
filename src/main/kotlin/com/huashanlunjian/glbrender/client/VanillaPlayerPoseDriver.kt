@@ -1,5 +1,6 @@
 package com.huashanlunjian.glbrender.client
 
+import com.huashanlunjian.glbrender.client.npc.anim.GlbNpcAnimator
 import com.mojang.logging.LogUtils
 import net.minecraft.world.entity.player.Player
 import org.joml.Quaternionf
@@ -7,7 +8,6 @@ import org.joml.Vector3f
 import top.fifthlight.blazerod.model.HumanoidTag
 import top.fifthlight.blazerod.model.TransformId
 import top.fifthlight.blazerod.render.api.resource.ModelInstance
-import top.fifthlight.blazerod.render.api.resource.RenderNode
 import top.fifthlight.blazerod.render.api.resource.RenderScene
 import kotlin.math.PI
 import kotlin.math.sin
@@ -47,12 +47,8 @@ object VanillaPlayerPoseDriver {
 
     fun resolve(scene: RenderScene) {
         for (binding in bindings) {
-            val node = scene.humanoidTagMap[binding.tag]
-                ?: scene.nodeNameMap[binding.tag.vrmName]
-                ?: scene.nodeNameMap[binding.tag.pmxEnglish]
-                ?: mixamoNode(scene, binding.tag)
-                ?: suffixNode(scene, binding.tag)
-            binding.nodeIndex = node?.nodeIndex ?: -1
+            // Same resolver as the NPC/player clip stack: humanoid tags, then VRM/PMX names, then Mixamo.
+            binding.nodeIndex = GlbNpcAnimator.resolveBone(scene, binding.tag) ?: -1
         }
         val bound = bindings.filter { it.nodeIndex >= 0 }
         val missing = bindings.filter { it.nodeIndex < 0 }.map { it.tag.name }
@@ -60,25 +56,6 @@ object VanillaPlayerPoseDriver {
             "glbrender: pose driver bound {}/{} bones; unbound: {}",
             bound.size, bindings.size, missing.joinToString(","),
         )
-    }
-
-    /** Mixamo rigs name bones "mixamorig:LeftUpLeg" and friends, with no VRM humanoid extension. */
-    private fun mixamoNode(scene: RenderScene, tag: HumanoidTag): RenderNode? {
-        val suffix = MIXAMO_NAMES[tag] ?: return null
-        return scene.nodeNameMap.entries.firstOrNull { (name, _) ->
-            name.substringAfterLast(':').equals(suffix, ignoreCase = true)
-        }?.value
-    }
-
-    /**
-     * Fallback for rigs whose bone names are unrecoverable - deepseek-chan.glb ships node names that
-     * are already U+FFFD-corrupted inside the GLB (export-time, not a loader bug), so the only stable
-     * handle left is the "_<nodeIndex>" ASCII suffix each name still ends with. The table below maps
-     * humanoid tags to those suffixes, read off the joint dump for this specific model.
-     */
-    private fun suffixNode(scene: RenderScene, tag: HumanoidTag): RenderNode? {
-        val suffix = DEEPSEEK_SUFFIX[tag] ?: return null
-        return scene.nodeNameMap.entries.firstOrNull { (name, _) -> name.endsWith(suffix) }?.value
     }
 
     fun apply(instance: ModelInstance, player: Player, partialTick: Float) {
@@ -148,48 +125,4 @@ object VanillaPlayerPoseDriver {
 
     private fun axisX(angleRad: Float): Quaternionf =
         Quaternionf().rotateX(angleRad)
-
-    /** deepseek-chan.glb bone indices, read off the joint dump; matched via each name's "_<index>" tail. */
-    private val DEEPSEEK_SUFFIX = mapOf(
-        HumanoidTag.HIPS to "_264",
-        HumanoidTag.SPINE to "_162",
-        HumanoidTag.CHEST to "_161",
-        HumanoidTag.NECK to "_56",
-        HumanoidTag.HEAD to "_55",
-        HumanoidTag.LEFT_UPPER_LEG to "_177",
-        HumanoidTag.LEFT_LOWER_LEG to "_171",
-        HumanoidTag.RIGHT_UPPER_LEG to "_192",
-        HumanoidTag.RIGHT_LOWER_LEG to "_186",
-        HumanoidTag.LEFT_UPPER_ARM to "_103",
-        HumanoidTag.LEFT_LOWER_ARM to "_102",
-        HumanoidTag.RIGHT_UPPER_ARM to "_152",
-        HumanoidTag.RIGHT_LOWER_ARM to "_151",
-        HumanoidTag.LEFT_HAND to "_101",
-        HumanoidTag.RIGHT_HAND to "_150",
-    )
-
-    private val MIXAMO_NAMES = mapOf(
-        HumanoidTag.HIPS to "Hips",
-        HumanoidTag.SPINE to "Spine",
-        HumanoidTag.CHEST to "Spine1",
-        HumanoidTag.UPPER_CHEST to "Spine2",
-        HumanoidTag.NECK to "Neck",
-        HumanoidTag.HEAD to "Head",
-        HumanoidTag.LEFT_SHOULDER to "LeftShoulder",
-        HumanoidTag.LEFT_UPPER_ARM to "LeftArm",
-        HumanoidTag.LEFT_LOWER_ARM to "LeftForeArm",
-        HumanoidTag.LEFT_HAND to "LeftHand",
-        HumanoidTag.RIGHT_SHOULDER to "RightShoulder",
-        HumanoidTag.RIGHT_UPPER_ARM to "RightArm",
-        HumanoidTag.RIGHT_LOWER_ARM to "RightForeArm",
-        HumanoidTag.RIGHT_HAND to "RightHand",
-        HumanoidTag.LEFT_UPPER_LEG to "LeftUpLeg",
-        HumanoidTag.LEFT_LOWER_LEG to "LeftLeg",
-        HumanoidTag.LEFT_FOOT to "LeftFoot",
-        HumanoidTag.LEFT_TOES to "LeftToeBase",
-        HumanoidTag.RIGHT_UPPER_LEG to "RightUpLeg",
-        HumanoidTag.RIGHT_LOWER_LEG to "RightLeg",
-        HumanoidTag.RIGHT_FOOT to "RightFoot",
-        HumanoidTag.RIGHT_TOES to "RightToeBase",
-    )
 }

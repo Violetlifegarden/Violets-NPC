@@ -174,6 +174,16 @@ tasks.register('glbDump', JavaExec) {
     args glb
 }
 
+tasks.register('glbRename', JavaExec) {
+    group = 'verification'
+    description = 'Renames a rig\'s humanoid joints to the standard Mixamo names; -Pglb=<source> -Pout=<target>.'
+    mainClass = 'com.huashanlunjian.glbrender.tools.GlbRenameKt'
+    classpath = sourceSets.main.output + configurations.compileClasspath
+    args gradle.startParameter.projectProperties['glb'] ?: 'test-models/deepseek-chan.glb'
+    def out = gradle.startParameter.projectProperties['out']
+    if (out) args out
+}
+
 jar {
     // Keep the FML-side mod metadata readable in a stable order.
     manifest {
