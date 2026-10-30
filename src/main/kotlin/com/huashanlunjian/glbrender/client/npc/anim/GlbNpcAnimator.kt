@@ -40,7 +40,8 @@ data class GlbClipIntent(
 )
 
 /**
- * Per-entity animation runtime, the NPC counterpart of ArmorStand's `ModelController.LiveSwitched` state.
+ * Per-entity animation runtime, the counterpart of ArmorStand's `ModelController.LiveSwitched` state. The player shim
+ * keeps one of these for its single instance; NPCs keep one per entity in `GlbNpcModels`.
  *
  * It holds the two layers the controller evaluates each frame: the base life/locomotion clip and the optional
  * upper-body action clip layered over it (swing). Both are cached so re-selecting the same row advances the clip
@@ -106,9 +107,9 @@ class NpcAnimRuntime {
 }
 
 /**
- * Drives NPC bone animation by evaluating a [GlbAnimationTable] each frame and playing the winning clip through the
- * ported glb-core [AnimationItemInstance] layer — the same layer the player's `ClipStateMachine` uses, but keyed
- * per-entity so several NPCs on screen can each be at a different point in (or a different) clip.
+ * Drives NPC *and player* bone animation by evaluating a [GlbAnimationTable] each frame and playing the winning clip
+ * through the ported glb-core [AnimationItemInstance] layer, keyed per-entity so several entities on screen can each
+ * be at a different point in (or a different) clip. The player shim runs the same stack off a single runtime.
  *
  * The controller follows ArmorStand's `LiveSwitched`: a base state machine (death > vehicle > sleep > swim/crawl >
  * climb > crouch > sprint > walk > idle), a transform reset on state switch so untouched bones return to bind pose,
@@ -257,9 +258,10 @@ object GlbNpcAnimator {
 
         // Single-clip rigs (e.g. Cubism's one walk cycle): idle resolves to the same walk clip as walk, so the
         // restart block above never fires on a walk->idle transition and the clip would keep looping while
-        // standing still. Freeze it on idle and resume otherwise, mirroring the player's ClipStateMachine.
-        // Multi-clip rigs are unaffected — their idle row resolves to a real idle clip that applyLoopMode already
-        // set to loop, so the walk->idle clip *name* change hits the restart block and re-seeks normally.
+        // standing still. Freeze it on idle and resume otherwise, matching what the player shim always did for a
+        // one-clip rig. Multi-clip rigs are unaffected — their idle row resolves to a real idle clip that
+        // applyLoopMode already set to loop, so the walk->idle clip *name* change hits the restart block and
+        // re-seeks normally.
         if (previewClip == null && clips.size == 1) {
             (animState as? SimpleAnimationState)?.paused = auto?.first?.id == "idle"
         } else if (previewClip != null) {

@@ -48,6 +48,10 @@ import org.lwjgl.opengl.GL11
 import org.lwjgl.opengl.GL30
 import top.fifthlight.blazerod.gl.Gl
 import top.fifthlight.blazerod.gl.GlFramebuffers
+import com.huashanlunjian.glbrender.client.npc.anim.GlbAnimationTable
+import com.huashanlunjian.glbrender.client.npc.anim.GlbAnimationTables
+import com.huashanlunjian.glbrender.client.npc.anim.GlbNpcAnimator
+import com.huashanlunjian.glbrender.client.npc.anim.NpcAnimRuntime
 import com.huashanlunjian.glbrender.render.MinecraftSamplers
 import com.huashanlunjian.glbrender.render.RenderSystemFrameContext
 import top.fifthlight.blazerod.gl.GpuTexture
@@ -101,7 +105,12 @@ object GlbrenderClient {
     private var scene: RenderScene? = null
     private var instance: ModelInstance? = null
     private var animationItems: List<AnimationItem> = emptyList()
-    private var clipMachine: ClipStateMachine? = null
+    // The player drives the same animation stack as the NPCs: stock priority table over the model's glTF clips,
+    // inertialized transitions, swing overlay and head look. Empty -> the model ships no clips and the procedural
+    // VanillaPlayerPoseDriver runs instead (unchanged for a clip-less model like deepseek-chan).
+    private var playerClips: List<AnimationItemImpl> = emptyList()
+    private val animationTable: GlbAnimationTable = GlbAnimationTables.default()
+    private val animRuntime = NpcAnimRuntime()
 
     private var loadStarted = false
     private var joinStarted = false
@@ -128,6 +137,7 @@ object GlbrenderClient {
         val partialTick: Float,
         val packedLight: Int,
         val bodyYaw: Float,
+        val headYaw: Float,
     )
 
     private val captureEnabled = System.getProperty("glbrender.capture", "false").toBoolean()
@@ -138,9 +148,9 @@ object GlbrenderClient {
     // Periodic draw-status heartbeat used to diagnose the "renders then goes invisible" class of bug.
     // Off by default now that the root cause (dimension-blind framebuffer cache key) is fixed.
     private val diagHeartbeat = System.getProperty("glbrender.diag.heartbeat", "false").toBoolean()
-    // Clip playback. When the model carries glTF clips this drives the state machine instead of the procedural
-    // VanillaPlayerPoseDriver; for a clip-less model (deepseek-chan) it is inert, so the verified procedural path
-    // is unchanged. Read once at load, so restart to toggle.
+    // Clip playback. When the model carries glTF clips this drives the shared NPC animation table instead of the
+    // procedural VanillaPlayerPoseDriver; for a clip-less model (deepseek-chan) it is inert, so the verified
+    // procedural path is unchanged. Read once at load, so restart to toggle.
     private val clipsEnabled = System.getProperty("glbrender.clips", "true").toBoolean()
     // Test hook: force third-person-back on world load so a headless run draws the whole body (in first-person
     // only the arm draws, and a local player standing still never moves, so a body capture would be empty).
@@ -279,8 +289,9 @@ object GlbrenderClient {
         event.isCanceled = true
         val pos = event.entity.getPosition(event.partialTick)
         val bodyYaw = Mth.rotLerp(event.partialTick, event.entity.yBodyRotO, event.entity.yBodyRot)
+        val headYaw = Mth.rotLerp(event.partialTick, event.entity.yHeadRotO, event.entity.yHeadRot)
         pendingPlayers.add(
-            PendingPlayer(event.entity, pos.x, pos.y, pos.z, event.partialTick, event.packedLight, bodyYaw),
+            PendingPlayer(event.entity, pos.x, pos.y, pos.z, event.partialTick, event.packedLight, bodyYaw, headYaw),
         )
     }
 
@@ -297,9 +308,7 @@ object GlbrenderClient {
                 // Clip playback wins when the model carries glTF clips; the procedural driver is skipped so its
                 // RELATIVE_ANIMATION writes don't stack on top of the clip's ABSOLUTE writes. No clips -> the
                 // verified procedural path runs byte-for-byte unchanged.
-                val clipMachine = clipMachine
-                val clipDrove = clipMachine != null &&
-                    clipMachine.apply(instance, pending.player, pending.partialTick)
+                val clipDrove = animatePlayer(instance, pending.player, pending.partialTick)
                 if (!clipDrove) {
                     VanillaPlayerPoseDriver.apply(instance, pending.player, pending.partialTick)
                 }
@@ -313,7 +322,15 @@ object GlbrenderClient {
                 diagnoseTarget(color, depth, colorView, depthView)
                 // Vanilla orients entities with Axis.YP.rotationDegrees(180 - yBodyRot); mirror that so
                 // the model turns with the player. yawOffset covers rigs whose forward axis is not -Z.
-                val yawRadians = Math.toRadians((180f - pending.bodyYaw + yawOffset).toDouble()).toFloat()
+                // With clips and a head bone the body follows yBodyRot while the animator turns the head toward
+                // the look direction; without one the whole model keeps following yHeadRot so looking around still
+                // turns it (the same split the NPC path uses). The procedural fallback keeps body-yaw behaviour.
+                val facingYaw = if (clipDrove && !GlbNpcAnimator.hasHeadBone(animRuntime, scene)) {
+                    pending.headYaw
+                } else {
+                    pending.bodyYaw
+                }
+                val yawRadians = Math.toRadians((180f - facingYaw + yawOffset).toDouble()).toFloat()
                 val bodyMatrix = Matrix4f()
                     .translation(
                         (pending.x - cameraPosition.x).toFloat(),
@@ -321,13 +338,22 @@ object GlbrenderClient {
                         (pending.z - cameraPosition.z).toFloat(),
                     )
                     .rotateY(yawRadians)
+                // The red damage row while hurtTime/deathTime runs, otherwise the neutral white texel - the same
+                // overlay the NPC path passes, so being hit flashes the model red like a vanilla mob.
+                val overlay = OverlayTexture.pack(
+                    0.0f,
+                    pending.player.hurtTime > 0 || pending.player.deathTime > 0,
+                )
                 val stack = RenderSystem.getModelViewStack()
                 stack.pushMatrix()
                 stack.set(event.modelViewMatrix)
                 RenderSystem.applyModelViewMatrix()
                 try {
                     if (ignoreDepth) GL11.glDisable(GL11.GL_DEPTH_TEST)
-                    renderer.drawScene(instance, GlbRenderTarget(colorView, depthView), bodyMatrix, pending.packedLight)
+                    renderer.drawScene(
+                        instance, GlbRenderTarget(colorView, depthView), bodyMatrix, pending.packedLight,
+                        overlay = overlay,
+                    )
                     drawnFrames++
                 } finally {
                     if (ignoreDepth) GL11.glEnable(GL11.GL_DEPTH_TEST)
@@ -344,6 +370,20 @@ object GlbrenderClient {
         } finally {
             pendingPlayers.clear()
         }
+    }
+
+    /**
+     * Runs the player's bones through the shared NPC animation stack: the stock priority table picks the clip for
+     * this frame's life/locomotion state (death > vehicle > sleep > swim/crawl > climb > jump > sneak > sprint >
+     * walk > idle), state changes are inertialized instead of hard-cut, and the swing overlay plus procedural head
+     * look run on top. Returns true when a clip wrote bone transforms; false (no clips, or no table row resolves for
+     * this rig) leaves the procedural [VanillaPlayerPoseDriver] path in charge.
+     */
+    private fun animatePlayer(instance: ModelInstance, player: Player, partialTick: Float): Boolean {
+        val clips = playerClips
+        if (clips.isEmpty()) return false
+        val gameTick = Minecraft.getInstance().level?.gameTime ?: player.tickCount.toLong()
+        return GlbNpcAnimator.animate(animRuntime, player, instance, clips, animationTable, gameTick, partialTick)
     }
 
     // Scratch matrices for the held-item pass; reused every frame to avoid per-draw allocation.
@@ -504,9 +544,7 @@ object GlbrenderClient {
         val renderer = renderer ?: return
         val partialTick = lastPartialTick
         try {
-            val clipMachine = clipMachine
-            val clipDrove = clipMachine != null &&
-                clipMachine.apply(instance, event.player, partialTick)
+            val clipDrove = animatePlayer(instance, event.player, partialTick)
             if (!clipDrove) {
                 VanillaPlayerPoseDriver.apply(instance, event.player, partialTick)
             }
@@ -530,7 +568,13 @@ object GlbrenderClient {
             val matrix = Matrix4f(RenderSystem.getModelViewMatrix()).invert().mul(armTransform)
             if (ignoreDepth) GL11.glDisable(GL11.GL_DEPTH_TEST)
             try {
-                renderer.drawScene(instance, GlbRenderTarget(colorView, depthView), matrix, event.packedLight)
+                renderer.drawScene(
+                    instance, GlbRenderTarget(colorView, depthView), matrix, event.packedLight,
+                    overlay = OverlayTexture.pack(
+                        0.0f,
+                        event.player.hurtTime > 0 || event.player.deathTime > 0,
+                    ),
+                )
                 drawnFrames++
             } finally {
                 if (ignoreDepth) GL11.glEnable(GL11.GL_DEPTH_TEST)
@@ -771,16 +815,15 @@ object GlbrenderClient {
     }
 
     /**
-     * Builds an [AnimationItem] for every glTF clip the model carries and logs how many of its channels
-     * resolved onto this rig. Playback is still driven procedurally today; this is the groundwork the clip
-     * state machine reads once an animated character (idle/walk/run clips) is dropped in, and it is inert for
-     * a clip-less model like deepseek-chan, so it cannot change the verified procedural draw path.
+     * Builds an [AnimationItem] for every glTF clip the model carries and logs how many of its channels resolved
+     * onto this rig. The resolved clips feed the shared [GlbNpcAnimator] priority table; a model without clips
+     * (deepseek-chan) leaves [playerClips] empty so the verified procedural draw path is what runs.
      */
     private fun prepareClips(loadedScene: RenderScene, animations: List<Animation>) {
         if (animations.isEmpty()) {
             LOGGER.info("glbrender: model has no glTF clips, using procedural animation only")
             animationItems = emptyList()
-            clipMachine = null
+            playerClips = emptyList()
             return
         }
         animationItems = animations.mapNotNull { animation ->
@@ -795,12 +838,9 @@ object GlbrenderClient {
             item
         }
         val impls = animationItems.filterIsInstance<AnimationItemImpl>()
-        clipMachine = if (clipsEnabled && impls.isNotEmpty()) {
-            ClipStateMachine(impls).also {
-                LOGGER.info("glbrender: clip state machine active with {} clip(s)", impls.size)
-            }
-        } else {
-            null
+        playerClips = if (clipsEnabled) impls else emptyList()
+        if (playerClips.isNotEmpty()) {
+            LOGGER.info("glbrender: player animation table active with {} clip(s)", playerClips.size)
         }
     }
 

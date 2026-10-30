@@ -10,11 +10,11 @@ import top.fifthlight.blazerod.model.util.MutableInt
 import top.fifthlight.blazerod.model.util.MutableLong
 
 /**
- * An [AnimationContext] over a generic [LivingEntity] (our `PathfinderMob` NPCs), the entity-side twin of
- * `PlayerAnimationContext`. Baked glTF clips advance purely from [getGameTick]/[getDeltaTick] via
+ * An [AnimationContext] over a generic [LivingEntity] — the NPCs and, since the player shim moved onto the shared
+ * animator, the player too. Baked glTF clips advance purely from [getGameTick]/[getDeltaTick] via
  * `SimpleAnimationState`; the entity properties are supplied so a clip that samples them (procedural channels, or a
- * future retarget) resolves instead of falling back to null. `RenderTarget` is [RenderingTargetType.ENTITY], not
- * `PLAYER` — the player-only head/body rotation properties are intentionally omitted.
+ * future retarget) resolves instead of falling back to null. `RenderTarget` is [RenderingTargetType.ENTITY]; nothing in
+ * the clip pipeline reads it today, and the player-only head/body rotation properties are intentionally omitted.
  */
 class NpcAnimationContext(
     private val entity: LivingEntity,
