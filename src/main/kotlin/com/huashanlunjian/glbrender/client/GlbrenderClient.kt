@@ -173,16 +173,16 @@ object GlbrenderClient {
     private var lastPartialTick = 0f
 
     // Third-person held items. Cancelling RenderPlayerEvent.Pre also kills vanilla's ItemInHandLayer, so the
-    // ItemStack has to be re-drawn by hand. Ported from ArmorStand's renderHeldItem: the item is placed at the
-    // GLB hand bone's animated world transform and rendered through vanilla's ItemRenderer. Defaults match
-    // ArmorStand's GlobalConfig (rotX -90, rotY 180, scale 0.9) and are meant to be tuned per model.
+    // ItemStack has to be re-drawn by hand; the item is rendered through vanilla's ItemRenderer at the grip
+    // frame built by HeldItemFrame. These knobs are extra fine-tuning on top of that frame (the fixed -90/180
+    // ArmorStand defaults live inside the frame now, so the rotation defaults are 0).
     private val heldItems = System.getProperty("glbrender.heldItems", "true").toBoolean()
     private val heldItemScale = System.getProperty("glbrender.heldItem.scale", "0.9").toFloat()
     private val heldItemOffsetX = System.getProperty("glbrender.heldItem.offsetX", "0").toFloat()
     private val heldItemOffsetY = System.getProperty("glbrender.heldItem.offsetY", "0").toFloat()
     private val heldItemOffsetZ = System.getProperty("glbrender.heldItem.offsetZ", "0").toFloat()
-    private val heldItemRotX = System.getProperty("glbrender.heldItem.rotX", "-90").toFloat()
-    private val heldItemRotY = System.getProperty("glbrender.heldItem.rotY", "180").toFloat()
+    private val heldItemRotX = System.getProperty("glbrender.heldItem.rotX", "0").toFloat()
+    private val heldItemRotY = System.getProperty("glbrender.heldItem.rotY", "0").toFloat()
     private val heldItemRotZ = System.getProperty("glbrender.heldItem.rotZ", "0").toFloat()
 
     private var drawEnabled = true
@@ -391,7 +391,6 @@ object GlbrenderClient {
 
     // Scratch matrices for the held-item pass; reused every frame to avoid per-draw allocation.
     private val heldItemPose = PoseStack()
-    private val handWorldMatrix = Matrix4f()
     private val handWorldPos = Vector3f()
     private val handWorldRot = Quaternionf()
     private val itemLocalMatrix = Matrix4f()
@@ -458,15 +457,14 @@ object GlbrenderClient {
         leftHanded: Boolean,
     ) {
         if (itemStack.isEmpty) return
-        val nodeIndex = VanillaPlayerPoseDriver.nodeIndex(tag) ?: return
-        // Hand bone world transform, in model space, with animation already applied by updateRenderData.
-        instance.copyNodeWorldTransform(nodeIndex, handWorldMatrix)
-        handWorldMatrix.getTranslation(handWorldPos)
-        handWorldMatrix.getUnnormalizedRotation(handWorldRot)
-        handWorldRot.normalize()
+        // Grip frame from the arm's aim directions, with the hand bone as the fallback for arm-less rigs; a rig
+        // with neither cannot hold items. Positions/rotations are in model space, already animated.
+        if (!HeldItemFrame.compute(instance, scene, tag, handWorldPos, handWorldRot) &&
+            !HeldItemFrame.legacy(instance, scene, tag, handWorldPos, handWorldRot)
+        ) return
 
-        // Compose: body placement -> scene render transform -> hand bone (rotation+translation only, so a
-        // bone's baked scale does not stretch the item) -> tunable item rotation/offset -> uniform item scale.
+        // Compose: body placement -> scene render transform -> hand position + grip frame -> tunable extra
+        // rotation/offset -> uniform item scale.
         itemLocalMatrix.set(bodyMatrix)
         scene.renderTransform?.applyOnMatrix(itemLocalMatrix)
         // Compose (translate/rotate multiply on the right). translationRotate() would SET the whole matrix and

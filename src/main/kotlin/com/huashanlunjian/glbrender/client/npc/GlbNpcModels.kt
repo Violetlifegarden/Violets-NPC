@@ -1,5 +1,6 @@
 package com.huashanlunjian.glbrender.client.npc
 
+import com.huashanlunjian.glbrender.client.HeldItemFrame
 import com.huashanlunjian.glbrender.client.npc.anim.GlbClipIntent
 import com.huashanlunjian.glbrender.client.npc.anim.GlbLoopMode
 import com.huashanlunjian.glbrender.client.npc.anim.GlbNpcAnimator
@@ -38,12 +39,7 @@ import java.util.UUID
 /** LightTexture.FULL_BRIGHT, redefined so we don't pull the client class in for the glow light arg. */
 private const val FULL_BRIGHT = 15728880
 
-/** Held-item placement, matching ArmorStand's defaults (and the player shim's): face the hand down, turn the item
- *  around, and shrink it slightly so a vanilla item reads at GLB-hand proportions. */
-private const val HELD_ITEM_SCALE = 0.9f
-private const val HELD_ITEM_ROT_X = -90f
-private const val HELD_ITEM_ROT_Y = 180f
-private const val HELD_ITEM_ROT_Z = 0f
+/** Item scale lives with the grip frame; see [HeldItemFrame]. */
 
 /**
  * Renderer-side glue for the NPC draw: it owns the per-entity [ModelInstance] and the camera-relative body matrix,
@@ -220,17 +216,16 @@ object GlbNpcModels {
     }
 
     // Scratch matrices for the held-item pass; reused every frame to avoid per-draw allocation.
-    private val handWorldMatrix = Matrix4f()
     private val handWorldPos = Vector3f()
     private val handWorldRot = Quaternionf()
     private val itemLocalMatrix = Matrix4f()
     private val itemNormalMatrix = Matrix3f()
 
     /**
-     * Draws the NPC's main- and off-hand items, the same composition the player shim uses (ported from ArmorStand's
-     * `PlayerRenderer.renderHeldItem`): body placement (already camera-relative) -> scene render transform -> hand
-     * bone rotation/translation -> item rotation -> uniform item scale. Only the bone's rotation and translation are
-     * taken, so a bone's baked scale does not stretch the item.
+     * Draws the NPC's main- and off-hand items, the same composition the player shim uses: body placement (already
+     * camera-relative) -> scene render transform -> hand position -> grip frame from the arm's aim directions (see
+     * [HeldItemFrame]) -> uniform item scale. Only translations and rotations are taken, so a bone's baked scale does
+     * not stretch the item.
      */
     private fun renderHeldItems(
         entity: GlbNpc,
@@ -272,12 +267,11 @@ object GlbNpcModels {
         leftHanded: Boolean,
     ) {
         if (itemStack.isEmpty) return
-        // Rigs without a resolvable hand bone (no humanoid tag, VRM/PMX name, or Mixamo name) cannot hold items.
-        val nodeIndex = GlbNpcAnimator.resolveBone(scene, tag) ?: return
-        instance.copyNodeWorldTransform(nodeIndex, handWorldMatrix)
-        handWorldMatrix.getTranslation(handWorldPos)
-        handWorldMatrix.getUnnormalizedRotation(handWorldRot)
-        handWorldRot.normalize()
+        // The grip frame comes from the arm's aim directions; rigs without resolvable arm bones fall back to the
+        // hand bone, and rigs without even that (no humanoid tag, VRM/PMX name, or Mixamo name) cannot hold items.
+        if (!HeldItemFrame.compute(instance, scene, tag, handWorldPos, handWorldRot) &&
+            !HeldItemFrame.legacy(instance, scene, tag, handWorldPos, handWorldRot)
+        ) return
 
         itemLocalMatrix.set(bodyMatrix)
         scene.renderTransform?.applyOnMatrix(itemLocalMatrix)
@@ -285,10 +279,7 @@ object GlbNpcModels {
         // discard bodyMatrix's camera-relative placement, dropping the item at the camera origin.
         itemLocalMatrix.translate(handWorldPos.x, handWorldPos.y, handWorldPos.z)
         itemLocalMatrix.rotate(handWorldRot)
-        itemLocalMatrix.rotateX(Math.toRadians(HELD_ITEM_ROT_X.toDouble()).toFloat())
-        itemLocalMatrix.rotateY(Math.toRadians(HELD_ITEM_ROT_Y.toDouble()).toFloat())
-        itemLocalMatrix.rotateZ(Math.toRadians(HELD_ITEM_ROT_Z.toDouble()).toFloat())
-        itemLocalMatrix.scale(HELD_ITEM_SCALE)
+        itemLocalMatrix.scale(HeldItemFrame.SCALE)
 
         poseStack.pushPose()
         val pose = poseStack.last().pose()
