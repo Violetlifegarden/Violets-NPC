@@ -2,6 +2,7 @@ package top.fifthlight.blazerod.render.runtime.animation
 
 import org.joml.Quaternionf
 import org.joml.Vector3f
+import top.fifthlight.blazerod.model.Scene
 import top.fifthlight.blazerod.model.animation.Animation
 import top.fifthlight.blazerod.model.animation.AnimationChannel
 import top.fifthlight.blazerod.model.util.MutableFloat
@@ -12,6 +13,7 @@ object AnimationLoader {
     fun load(
         scene: RenderSceneImpl,
         animation: Animation,
+        retargetSource: Scene? = null,
     ): AnimationItemImpl {
         fun AnimationChannel.Type.NodeData.findTargetTransformIndex(): Int? {
             val node = targetNode?.id.let { nodeId -> scene.nodeIdMap[nodeId] }
@@ -147,10 +149,12 @@ object AnimationLoader {
             }
         }
 
+        val channels = animation.channels.mapNotNull(::mapAnimationChannel)
         return AnimationItemImpl(
             name = animation.name,
             animation = animation,
-            channels = animation.channels.mapNotNull(::mapAnimationChannel)
+            channels = channels,
+            retarget = retargetSource?.let { RetargetPlan.build(scene, channels, it) },
         )
     }
 }

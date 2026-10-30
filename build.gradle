@@ -131,11 +131,13 @@ tasks.register('offscreenRender', JavaExec) {
     // Optional material probe: -Pmaterial=vanilla|unlit draws PBR primitives with that fallback material.
     def clip = gradle.startParameter.projectProperties['clip']
     def material = gradle.startParameter.projectProperties['material']
+    def clips = gradle.startParameter.projectProperties['clips']
     if (clip || material) {
-        // The tool takes [glb, outputPath, clip, time, materialMode].
+        // The tool takes [glb, outputPath, clip, time, materialMode, clipSource].
+        // materialMode is passed as an explicit empty slot so -Pclips lands in the clipSource position.
         args material ? "build/offscreen-${material}.png" : 'build/offscreen-render.png', clip ?: '',
-            gradle.startParameter.projectProperties['time'] ?: '0.0'
-        if (material) args material
+            gradle.startParameter.projectProperties['time'] ?: '0.0', material ?: ''
+        if (clips) args clips
     }
 }
 

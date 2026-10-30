@@ -1,5 +1,6 @@
 package top.fifthlight.blazerod.render.runtime.animation
 
+import top.fifthlight.blazerod.model.Scene
 import top.fifthlight.blazerod.model.animation.Animation
 import top.fifthlight.blazerod.model.animation.AnimationContext
 import top.fifthlight.blazerod.model.animation.AnimationState
@@ -17,6 +18,7 @@ class AnimationItemImpl(
     override val name: String? = null,
     val animation: Animation,
     val channels: List<AnimationChannelItem<*, *, *>>,
+    internal val retarget: RetargetPlan? = null,
 ) : AnimationItem {
     override val duration
         get() = animation.duration
@@ -25,8 +27,11 @@ class AnimationItemImpl(
 
     companion object {
         @JvmStatic
-        fun load(scene: RenderScene, animation: Animation) =
-            AnimationLoader.load(scene as RenderSceneImpl, animation)
+        fun load(
+            scene: RenderScene,
+            animation: Animation,
+            retargetSource: Scene? = null,
+        ) = AnimationLoader.load(scene as RenderSceneImpl, animation, retargetSource)
     }
 }
 
@@ -42,6 +47,8 @@ class AnimationItemInstanceImpl(val animationItem: AnimationItemImpl) : Animatio
     constructor(animationItem: AnimationItem) : this(animationItem as AnimationItemImpl)
 
     private val pendingStack = ConcurrentLinkedDeque<AnimationItemPendingValuesImpl>()
+
+    private val retargetScratch = animationItem.retarget?.createScratch()
 
     override fun createState(context: AnimationContext) = animationItem.createState(context)
 
@@ -64,6 +71,9 @@ class AnimationItemInstanceImpl(val animationItem: AnimationItemImpl) : Animatio
             animationItem.channels.forEachIndexed { index, channel ->
                 channel.updateUnsafe(context, state, it.pendingValues[index])
             }
+            // Retargeted clips solve their locals after sampling, so every consumer (apply, masked apply and the
+            // inertializer's pose capture) keeps seeing plain target-rig channel values.
+            animationItem.retarget?.solve(it.pendingValues, retargetScratch!!)
         }
 
     override fun apply(instance: ModelInstance, pendingValues: AnimationItemPendingValues) {

@@ -58,6 +58,8 @@ import top.fifthlight.blazerod.gl.GpuTexture
 import top.fifthlight.blazerod.gl.GpuTextureView
 import top.fifthlight.blazerod.gl.TextureFormat
 import top.fifthlight.blazerod.model.HumanoidTag
+import top.fifthlight.blazerod.model.Model
+import top.fifthlight.blazerod.model.Scene
 import top.fifthlight.blazerod.model.animation.Animation
 import top.fifthlight.blazerod.model.loader.LoadContext
 import top.fifthlight.blazerod.model.loader.LoadResult
@@ -73,6 +75,7 @@ import top.fifthlight.blazerod.render.api.resource.RenderScene
 import top.fifthlight.blazerod.render.common.BlazeRod
 import top.fifthlight.blazerod.render.common.runtime.uniform.UniformBuffer
 import top.fifthlight.blazerod.render.runtime.animation.AnimationItemImpl
+import top.fifthlight.blazerod.render.runtime.animation.ClipRetarget
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Path
@@ -805,7 +808,7 @@ object GlbrenderClient {
                 instance = ModelInstance.Factory.of(loadedScene).also { it.increaseReferenceCount() }
                 renderer = RendererTypeHolder.vertexShaderTransform.create()
                 VanillaPlayerPoseDriver.resolve(loadedScene)
-                prepareClips(loadedScene, loaded.animations ?: emptyList())
+                prepareClips(loadedScene, model, loaded.animations ?: emptyList())
                 LOGGER.info("glbrender: ready to draw {} ({} nodes, humanoidTags={}, clips={})",
                     modelPath, loadedScene.nodes.size, loadedScene.humanoidTagMap.keys, animationItems.size)
             } catch (error: Throwable) {
@@ -815,33 +818,87 @@ object GlbrenderClient {
     }
 
     /**
-     * Builds an [AnimationItem] for every glTF clip the model carries and logs how many of its channels resolved
-     * onto this rig. The resolved clips feed the shared [GlbNpcAnimator] priority table; a model without clips
-     * (deepseek-chan) leaves [playerClips] empty so the verified procedural draw path is what runs.
+     * Builds the player's clip list and logs how many channels each resolved. A rig that ships clips uses its own;
+     * a rig that ships none borrows a clip library instead — channels bind to bones BY NAME, so a rig carrying the
+     * standard Mixamo names (deepseek-chan after the rename) plays clips baked on another Mixamo rig. Library clips
+     * that bind no bone are dropped, so an unrelated rig still falls through to the procedural driver.
      */
-    private fun prepareClips(loadedScene: RenderScene, animations: List<Animation>) {
-        if (animations.isEmpty()) {
-            LOGGER.info("glbrender: model has no glTF clips, using procedural animation only")
-            animationItems = emptyList()
-            playerClips = emptyList()
-            return
+    private suspend fun prepareClips(loadedScene: RenderScene, model: Model, animations: List<Animation>) {
+        val own = bindClips(loadedScene, animations, "model", model.defaultScene ?: model.scenes.first())
+        val library = libraryClips()
+        val clips = own.ifEmpty { library?.let { bindClips(loadedScene, it.animations, "library", it.scene) } ?: emptyList() }
+        animationItems = clips
+        playerClips = if (clipsEnabled) clips else emptyList()
+        if (clips.isEmpty()) {
+            LOGGER.info("glbrender: no usable clips on this rig, using procedural animation only")
+        } else {
+            LOGGER.info("glbrender: player animation table active with {} clip(s)", clips.size)
         }
-        animationItems = animations.mapNotNull { animation ->
-            val item = runCatching { AnimationItem.Factory.load(loadedScene, animation) }
-                .onFailure { LOGGER.warn("glbrender: could not load clip ${animation.name}", it) }
-                .getOrNull() ?: return@mapNotNull null
+    }
+
+    private class ClipLibrary(val animations: List<Animation>, val scene: Scene)
+
+    private fun bindClips(
+        scene: RenderScene,
+        animations: List<Animation>,
+        source: String,
+        sourceScene: Scene,
+    ): List<AnimationItemImpl> = animations.mapNotNull { animation ->
+        val item = runCatching { ClipRetarget.bind(scene, animation, sourceScene) }
+            .onFailure { LOGGER.warn("glbrender: could not load {} clip {}", source, animation.name, it) }
+            .getOrNull() ?: return@mapNotNull null
+        if (item.channels.isEmpty()) {
+            LOGGER.info("glbrender: {} clip \"{}\" binds no bone on this rig, skipped", source, animation.name)
+            return@mapNotNull null
+        }
+        LOGGER.info(
+            "glbrender: {} clip \"{}\": {} channels -> {} resolved, duration={}s",
+            source, animation.name, animation.channels.size, item.channels.size, item.duration,
+        )
+        item
+    }
+
+    /** Animations of the clip library plus the rig they were authored on, or null when none is configured/found. */
+    private suspend fun libraryClips(): ClipLibrary? {
+        val path = clipLibraryPath() ?: return null
+        return try {
+            val loaded = parse(path)
+            val model = loaded.model
+            if (model == null) {
+                LOGGER.warn("glbrender: clip library {} has no model, cannot retarget its clips", path.fileName)
+                return null
+            }
             LOGGER.info(
-                "glbrender: clip \"{}\": {} channels -> {} resolved, duration={}s",
-                animation.name, animation.channels.size,
-                (item as AnimationItemImpl).channels.size, item.duration,
+                "glbrender: borrowing {} clip(s) from {}",
+                loaded.animations?.size ?: 0, path.fileName,
             )
-            item
+            ClipLibrary(loaded.animations ?: emptyList(), model.defaultScene ?: model.scenes.first())
+        } catch (error: Throwable) {
+            LOGGER.warn("glbrender: could not read clip library {}", path, error)
+            null
         }
-        val impls = animationItems.filterIsInstance<AnimationItemImpl>()
-        playerClips = if (clipsEnabled) impls else emptyList()
-        if (playerClips.isNotEmpty()) {
-            LOGGER.info("glbrender: player animation table active with {} clip(s)", playerClips.size)
+    }
+
+    /**
+     * The GLB whose clips a clip-less player rig borrows. `-Dglbrender.clipLibrary=<path>` overrides it (accepts
+     * `none` to disable); without the property the default is models/arms.glb, the Mixamo rig this project bakes
+     * every authored clip on.
+     */
+    private fun clipLibraryPath(): Path? {
+        val configured = System.getProperty("glbrender.clipLibrary")?.takeIf { it.isNotBlank() }
+        if (configured == null) {
+            return FMLPaths.GAMEDIR.get().resolve("models").resolve("arms.glb")
+                .takeIf { it.toFile().isFile }
         }
+        if (configured.equals("none", ignoreCase = true)) return null
+        val given = Path.of(configured)
+        val gameDir = FMLPaths.GAMEDIR.get()
+        return sequenceOf(given, gameDir.resolve(configured), gameDir.resolve("models").resolve(configured))
+            .firstOrNull { it.toFile().isFile }
+            ?: run {
+                LOGGER.warn("glbrender: -Dglbrender.clipLibrary={} not found under {}", configured, gameDir)
+                null
+            }
     }
 
     private suspend fun parse(modelPath: Path): LoadResult =

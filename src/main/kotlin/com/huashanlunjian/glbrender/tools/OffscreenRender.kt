@@ -38,6 +38,7 @@ import top.fifthlight.blazerod.render.api.resource.MaterialMode
 import top.fifthlight.blazerod.render.api.resource.ModelInstance
 import top.fifthlight.blazerod.render.api.resource.RenderScene
 import top.fifthlight.blazerod.render.runtime.animation.AnimationChannelItem
+import top.fifthlight.blazerod.render.runtime.animation.ClipRetarget
 import top.fifthlight.blazerod.render.runtime.animation.AnimationItemImpl
 import top.fifthlight.blazerod.render.runtime.animation.AnimationItemInstanceImpl
 import top.fifthlight.blazerod.render.runtime.animation.AnimationItemPendingValuesImpl
@@ -64,6 +65,9 @@ fun main(args: Array<String>) {
     val outputPath = Path.of(args.getOrNull(1) ?: "build/offscreen-render.png")
     val clipName = args.getOrNull(2)
     val clipTime = args.getOrNull(3)?.toFloatOrNull() ?: 0f
+    // Optional clip library: sample the clip from this GLB instead of the drawn one. Channels bind by node
+    // name, so a rig that carries the standard Mixamo names can be driven by another rig's clips.
+    val clipSourcePath = args.getOrNull(5)?.takeIf { it.isNotBlank() }?.let { Path.of(it) }
     // Optional material-mode probe: "vanilla" or "unlit" draws PBR primitives with that fallback material,
     // "bone" draws the editor's bone-region overlay on top of the normal render.
     val materialMode = when (args.getOrNull(4)?.lowercase()) {
@@ -96,7 +100,7 @@ fun main(args: Array<String>) {
     try {
         runBlocking {
             CoroutineScope(glDispatcher).async {
-                render(window, modelPath, outputPath, size, clipName, clipTime, materialMode)
+                render(window, modelPath, outputPath, size, clipName, clipTime, materialMode, clipSourcePath)
             }.await()
         }
     } finally {
@@ -116,6 +120,7 @@ private suspend fun render(
     clipName: String?,
     clipTime: Float,
     materialMode: Int,
+    clipSourcePath: Path?,
 ) = coroutineScope {
     GLFW.glfwMakeContextCurrent(window)
     GL.createCapabilities()
@@ -171,10 +176,23 @@ private suspend fun render(
     // Optional single-clip preview: draws the rig in one clip at a fixed time, so an in-game pose can be
     // reproduced without Minecraft (and without the NPC animator/state machine in the way).
     if (!clipName.isNullOrEmpty()) {
-        val animation = (loadResult.animations ?: emptyList()).firstOrNull {
+        val (animations, sourceScene) = if (clipSourcePath == null) {
+            (loadResult.animations ?: emptyList()) to
+                (loadResult.model?.defaultScene ?: loadResult.model?.scenes?.firstOrNull())
+        } else {
+            val sourceLoader = ServiceLoader.load(ModelFileLoader::class.java).toList()
+                .firstOrNull { clipSourcePath.extension.lowercase() in it.extensions.keys }
+                ?: error("No ModelFileLoader for ${clipSourcePath.extension}")
+            val source = sourceLoader.load(clipSourcePath, LoadContext.File(clipSourcePath.parent))
+            println("clip source = ${clipSourcePath.fileName} (${source.animations?.size ?: 0} clips)")
+            (source.animations ?: emptyList()) to
+                (source.model?.defaultScene ?: source.model?.scenes?.firstOrNull())
+        }
+        val animation = animations.firstOrNull {
             it.name?.equals(clipName, ignoreCase = true) == true
         } ?: error("No clip named $clipName")
-        val item = AnimationItem.Factory.load(scene, animation)
+        val item = ClipRetarget.bind(scene, animation, sourceScene ?: error("Clip source has no model"))
+        println("clip binding= ${item.channels.size}/${animation.channels.size} channels resolved")
         val itemInstance = AnimationItemInstance.Factory.of(item)
         val context = TimedAnimationContext()
         val state = itemInstance.createState(context)
