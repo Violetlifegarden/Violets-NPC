@@ -134,13 +134,14 @@ tasks.register('offscreenRender', JavaExec) {
     def material = gradle.startParameter.projectProperties['material']
     def clips = gradle.startParameter.projectProperties['clips']
     def arm = gradle.startParameter.projectProperties['arm']
-    if (clip || material || arm) {
-        // The tool takes [glb, outputPath, clip, time, materialMode, clipSource, arm]; every slot is passed
-        // explicitly so a later one lands in the right position.
+    def mscale = gradle.startParameter.projectProperties['scale']
+    if (clip || material || arm || mscale) {
+        // The tool takes [glb, outputPath, clip, time, materialMode, clipSource, arm, scale]; every slot is
+        // passed explicitly so a later one lands in the right position.
         def out = material ? "build/offscreen-${material}.png" :
             (arm ? "build/offscreen-fp-${arm}.png" : 'build/offscreen-render.png')
         args out, clip ?: '', gradle.startParameter.projectProperties['time'] ?: '0.0',
-            material ?: '', clips ?: '', arm ?: ''
+            material ?: '', clips ?: '', arm ?: '', mscale ?: '1.0'
     }
 }
 

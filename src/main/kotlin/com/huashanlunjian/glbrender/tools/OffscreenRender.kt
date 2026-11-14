@@ -72,6 +72,8 @@ fun main(args: Array<String>) {
     // Optional first-person-hand probe: "right"/"left" masks everything but that arm and draws it through the
     // same view-space placement the game's hand slot uses, so the framing can be checked without Minecraft.
     val armMask = args.getOrNull(6)?.takeIf { it.isNotBlank() }?.lowercase()
+    // Optional uniform model scale, for rigs exported without their source unit conversion (MMD via Blender).
+    val modelScale = args.getOrNull(7)?.toFloatOrNull() ?: 1f
     // Optional material-mode probe: "vanilla" or "unlit" draws PBR primitives with that fallback material,
     // "bone" draws the editor's bone-region overlay on top of the normal render.
     val materialMode = when (args.getOrNull(4)?.lowercase()) {
@@ -104,7 +106,7 @@ fun main(args: Array<String>) {
     try {
         runBlocking {
             CoroutineScope(glDispatcher).async {
-                render(window, modelPath, outputPath, size, clipName, clipTime, materialMode, clipSourcePath, armMask)
+                render(window, modelPath, outputPath, size, clipName, clipTime, materialMode, clipSourcePath, armMask, modelScale)
             }.await()
         }
     } finally {
@@ -126,6 +128,7 @@ private suspend fun render(
     materialMode: Int,
     clipSourcePath: Path?,
     armMask: String?,
+    modelScale: Float,
 ) = coroutineScope {
     GLFW.glfwMakeContextCurrent(window)
     GL.createCapabilities()
@@ -271,7 +274,7 @@ private suspend fun render(
     } else {
         Matrix4f().lookAt(0f, 0.95f, 3.4f, 0f, 0.95f, 0f, 0f, 1f, 0f)
     }
-    val modelMatrix = if (firstPerson) fpMatrix else Matrix4f()
+    val modelMatrix = (if (firstPerson) fpMatrix else Matrix4f()).scale(modelScale)
     RenderSystem.setProjectionMatrix(cameraProjection, VertexSorting.DISTANCE_TO_ORIGIN)
     RenderSystem.getModelViewStack().set(cameraView)
     // The camera is a couple of meters away, so keep the fog beyond it or everything renders fogged.
