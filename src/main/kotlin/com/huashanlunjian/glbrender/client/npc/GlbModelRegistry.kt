@@ -1,5 +1,6 @@
 package com.huashanlunjian.glbrender.client.npc
 
+import com.huashanlunjian.glbrender.client.GlbClipLibrary
 import com.huashanlunjian.glbrender.client.npc.anim.GlbAnimationTable
 import com.huashanlunjian.glbrender.client.npc.anim.GlbAnimationTables
 import com.huashanlunjian.glbrender.npc.GlbModelDescriptor
@@ -11,16 +12,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.minecraft.client.Minecraft
+import top.fifthlight.blazerod.model.Scene
 import top.fifthlight.blazerod.model.animation.Animation
 import top.fifthlight.blazerod.model.loader.LoadContext
 import top.fifthlight.blazerod.model.loader.LoadResult
 import top.fifthlight.blazerod.model.loader.ModelFileLoader
-import top.fifthlight.blazerod.render.api.animation.AnimationItem
 import top.fifthlight.blazerod.render.api.loader.ModelLoader
 import top.fifthlight.blazerod.render.api.render.Renderer
 import top.fifthlight.blazerod.render.api.render.RendererTypeHolder
 import top.fifthlight.blazerod.render.api.resource.RenderScene
 import top.fifthlight.blazerod.render.runtime.animation.AnimationItemImpl
+import top.fifthlight.blazerod.render.runtime.animation.ClipRetarget
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Path
@@ -97,7 +99,7 @@ object GlbModelRegistry {
                 // auto-closes, and the next NPC that walks back in gets a closed scene -> "already closed" crash. A
                 // 3c reload must decreaseReferenceCount the evicted scene to balance this.
                 loadedScene.increaseReferenceCount()
-                state.clips = buildClips(loadedScene, loaded.animations ?: emptyList())
+                state.clips = buildClips(loadedScene, loaded)
                 state.scene = loadedScene
                 LOGGER.info(
                     "glbrender: npc scene ready for {} ({}) ({} nodes, {} clips)",
@@ -126,13 +128,34 @@ object GlbModelRegistry {
             fileLoader.load(path, LoadContext.File(path.parent))
         }
 
-    /** Builds an [AnimationItemImpl] per glTF clip the model carries, dropping (and logging) any that fail to load. */
-    private fun buildClips(scene: RenderScene, animations: List<Animation>): List<AnimationItemImpl> =
-        animations.mapNotNull { animation ->
-            runCatching { AnimationItem.Factory.load(scene, animation) }
-                .onFailure { LOGGER.warn("glbrender: could not load npc clip {}", animation.name, it) }
-                .getOrNull()
-        }.filterIsInstance<AnimationItemImpl>()
+    /**
+     * The clips this model can play: the ones its own file carries, or, when it carries none, the shared Mixamo
+     * library retargeted onto it. A clip whose channels bind no bone on the rig is dropped rather than kept, so a
+     * rig unrelated to the library holds its bind pose instead of playing nothing.
+     */
+    private suspend fun buildClips(scene: RenderScene, loaded: LoadResult): List<AnimationItemImpl> {
+        val own = loaded.model?.let { model ->
+            bindClips(scene, loaded.animations ?: emptyList(), model.defaultScene ?: model.scenes.first())
+        } ?: emptyList()
+        if (own.isNotEmpty()) return own
+        val library = GlbClipLibrary.load(::parse) ?: return emptyList()
+        return bindClips(scene, library.animations, library.source)
+    }
+
+    private suspend fun bindClips(
+        scene: RenderScene,
+        animations: List<Animation>,
+        sourceScene: Scene,
+    ): List<AnimationItemImpl> = animations.mapNotNull { animation ->
+        val item = runCatching { ClipRetarget.bind(scene, animation, sourceScene) }
+            .onFailure { LOGGER.warn("glbrender: could not load npc clip {}", animation.name, it) }
+            .getOrNull() ?: return@mapNotNull null
+        if (item.channels.isEmpty()) {
+            LOGGER.info("glbrender: npc clip \"{}\" binds no bone on this rig, skipped", animation.name)
+            return@mapNotNull null
+        }
+        item
+    }
 
     private class LoadState {
         var started = false

@@ -844,8 +844,8 @@ object GlbrenderClient {
      */
     private suspend fun prepareClips(loadedScene: RenderScene, model: Model, animations: List<Animation>) {
         val own = bindClips(loadedScene, animations, "model", model.defaultScene ?: model.scenes.first())
-        val library = libraryClips()
-        val clips = own.ifEmpty { library?.let { bindClips(loadedScene, it.animations, "library", it.scene) } ?: emptyList() }
+        val library = GlbClipLibrary.load(::parse)
+        val clips = own.ifEmpty { library?.let { bindClips(loadedScene, it.animations, "library", it.source) } ?: emptyList() }
         animationItems = clips
         playerClips = if (clipsEnabled) clips else emptyList()
         if (clips.isEmpty()) {
@@ -854,8 +854,6 @@ object GlbrenderClient {
             LOGGER.info("glbrender: player animation table active with {} clip(s)", clips.size)
         }
     }
-
-    private class ClipLibrary(val animations: List<Animation>, val scene: Scene)
 
     private fun bindClips(
         scene: RenderScene,
@@ -875,49 +873,6 @@ object GlbrenderClient {
             source, animation.name, animation.channels.size, item.channels.size, item.duration,
         )
         item
-    }
-
-    /** Animations of the clip library plus the rig they were authored on, or null when none is configured/found. */
-    private suspend fun libraryClips(): ClipLibrary? {
-        val path = clipLibraryPath() ?: return null
-        return try {
-            val loaded = parse(path)
-            val model = loaded.model
-            if (model == null) {
-                LOGGER.warn("glbrender: clip library {} has no model, cannot retarget its clips", path.fileName)
-                return null
-            }
-            LOGGER.info(
-                "glbrender: borrowing {} clip(s) from {}",
-                loaded.animations?.size ?: 0, path.fileName,
-            )
-            ClipLibrary(loaded.animations ?: emptyList(), model.defaultScene ?: model.scenes.first())
-        } catch (error: Throwable) {
-            LOGGER.warn("glbrender: could not read clip library {}", path, error)
-            null
-        }
-    }
-
-    /**
-     * The GLB whose clips a clip-less player rig borrows. `-Dglbrender.clipLibrary=<path>` overrides it (accepts
-     * `none` to disable); without the property the default is models/arms.glb, the Mixamo rig this project bakes
-     * every authored clip on.
-     */
-    private fun clipLibraryPath(): Path? {
-        val configured = System.getProperty("glbrender.clipLibrary")?.takeIf { it.isNotBlank() }
-        if (configured == null) {
-            return FMLPaths.GAMEDIR.get().resolve("models").resolve("arms.glb")
-                .takeIf { it.toFile().isFile }
-        }
-        if (configured.equals("none", ignoreCase = true)) return null
-        val given = Path.of(configured)
-        val gameDir = FMLPaths.GAMEDIR.get()
-        return sequenceOf(given, gameDir.resolve(configured), gameDir.resolve("models").resolve(configured))
-            .firstOrNull { it.toFile().isFile }
-            ?: run {
-                LOGGER.warn("glbrender: -Dglbrender.clipLibrary={} not found under {}", configured, gameDir)
-                null
-            }
     }
 
     private suspend fun parse(modelPath: Path): LoadResult =
