@@ -107,6 +107,11 @@ object GlbrenderClient {
     private var renderer: Renderer<*, *>? = null
     private var scene: RenderScene? = null
     private var instance: ModelInstance? = null
+    // The first-person hand draws a masked copy of the model, so it needs its own instance: the mask lives in
+    // the transform slots and the third-person body must never see it.
+    private var fpInstance: ModelInstance? = null
+    private val fpPlacement = arrayOfNulls<Matrix4f>(2)
+    private var fpWarned = false
     private var animationItems: List<AnimationItem> = emptyList()
     // The player drives the same animation stack as the NPCs: stock priority table over the model's glTF clips,
     // inertialized transitions, swing overlay and head look. Empty -> the model ships no clips and the procedural
@@ -159,17 +164,10 @@ object GlbrenderClient {
     // only the arm draws, and a local player standing still never moves, so a body capture would be empty).
     private val forceThirdPerson = System.getProperty("glbrender.thirdPerson", "false").toBoolean()
 
-    // First-person arm. "off" leaves vanilla's arm alone, "hide" cancels it and draws nothing,
-    // "arm" cancels it and draws the GLB in view space with the transform below. The transform is a
-    // starting guess and is meant to be tuned per model; it is read once at load, so restart to change.
+    // First-person hand. "off" leaves vanilla's arm alone, "hide" cancels it and draws nothing, "arm" cancels it
+    // and draws the model's own arm in its place. The body mask and the view-space placement - including the
+    // glbrender.fp.* tuning knobs - live in FirstPersonArm; they are read once at load, so restart to change.
     private val fpMode = System.getProperty("glbrender.fp.mode", "arm")
-    private val fpX = System.getProperty("glbrender.fp.x", "0.35").toFloat()
-    private val fpY = System.getProperty("glbrender.fp.y", "-0.45").toFloat()
-    private val fpZ = System.getProperty("glbrender.fp.z", "-0.55").toFloat()
-    private val fpScale = System.getProperty("glbrender.fp.scale", "1.0").toFloat()
-    private val fpYaw = Math.toRadians(System.getProperty("glbrender.fp.yaw", "0").toDouble()).toFloat()
-    private val fpPitch = Math.toRadians(System.getProperty("glbrender.fp.pitch", "0").toDouble()).toFloat()
-    private val fpRoll = Math.toRadians(System.getProperty("glbrender.fp.roll", "0").toDouble()).toFloat()
     private var lastPartialTick = 0f
 
     // Third-person held items. Cancelling RenderPlayerEvent.Pre also kills vanilla's ItemInHandLayer, so the
@@ -527,8 +525,9 @@ object GlbrenderClient {
     /**
      * Replaces the first-person arm. `RenderPlayerEvent.Pre` never fires for the local player's arm - it is
      * drawn through `PlayerRenderer.renderRightHand/renderLeftHand`, which posts this event instead - so this
-     * is the only hook. Cancelling drops vanilla's arm; "arm" mode then draws the GLB in its place. Held
-     * items are rendered separately and are untouched.
+     * is the only hook. Cancelling drops vanilla's arm; "arm" mode then draws the model's own arm in its place
+     * (whole-body GLB masked down to one arm, see [FirstPersonArm]). Held items are rendered separately and are
+     * untouched.
      */
     private fun onRenderArm(event: RenderArmEvent) {
         if (broken || !drawEnabled) return
@@ -540,16 +539,36 @@ object GlbrenderClient {
     }
 
     private fun drawFirstPersonArm(event: RenderArmEvent) {
-        val instance = instance ?: return
         val scene = scene ?: return
         val renderer = renderer ?: return
         val partialTick = lastPartialTick
+        val left = event.arm == HumanoidArm.LEFT
         try {
+            // Only one of the two player paths draws per frame - vanilla skips the camera entity in first person
+            // and never posts RenderArmEvent in third person - so the animation runtime is shared safely.
+            val instance = fpInstance ?: ModelInstance.Factory.of(scene)
+                .also { it.increaseReferenceCount(); fpInstance = it }
             val clipDrove = animatePlayer(instance, event.player, partialTick)
             if (!clipDrove) {
                 VanillaPlayerPoseDriver.apply(instance, event.player, partialTick)
             }
+            // Mask after the pose: a state switch's clearTransform() wipes the deform slot the mask lives in.
+            // The hand keeps its real transform, so placement can read it once the masked pose is updated.
+            if (!FirstPersonArm.mask(instance, scene, left)) {
+                warnNoArm()
+                return
+            }
             instance.updateRenderData(partialTick)
+            // The placement is framed once and then held still, so the animated arm swings inside it like
+            // vanilla's does. Re-aiming every frame would cancel the swing and freeze the hand on screen.
+            val slot = if (left) 0 else 1
+            val armTransform = fpPlacement[slot] ?: Matrix4f().also {
+                if (!FirstPersonArm.placement(instance, scene, left, it)) {
+                    warnNoArm()
+                    return
+                }
+                fpPlacement[slot] = it
+            }
             val target = Minecraft.getInstance().mainRenderTarget
             val device = Gl.device
             val color = GpuTexture.adopt(target.colorTextureId, TextureFormat.RGBA8)
@@ -562,10 +581,6 @@ object GlbrenderClient {
             // hand FOV; vanilla keeps the arm screen-locked by pre-inverting the camera rotation into its
             // pose stack. Do the same: instance = modelView^-1 * armTransform, so the camera rotation cancels
             // and the arm stays fixed to the view instead of swinging as you look around.
-            val armTransform = Matrix4f()
-                .translation(fpX, fpY, fpZ)
-                .rotateYXZ(fpYaw, fpPitch, fpRoll)
-                .scale(fpScale)
             val matrix = Matrix4f(RenderSystem.getModelViewMatrix()).invert().mul(armTransform)
             if (ignoreDepth) GL11.glDisable(GL11.GL_DEPTH_TEST)
             try {
@@ -584,6 +599,12 @@ object GlbrenderClient {
             LOGGER.error("glbrender: first-person arm draw failed", error)
             broken = true
         }
+    }
+
+    private fun warnNoArm() {
+        if (fpWarned) return
+        fpWarned = true
+        LOGGER.warn("glbrender: model has no resolvable arm bones, first-person hand draws nothing")
     }
 
     private fun onRenderLevelStage(event: RenderLevelStageEvent) {

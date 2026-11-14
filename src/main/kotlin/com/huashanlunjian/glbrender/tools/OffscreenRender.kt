@@ -22,6 +22,7 @@ import org.lwjgl.system.MemoryUtil
 import top.fifthlight.blazerod.gl.Gl
 import top.fifthlight.blazerod.gl.GlFramebuffers
 import com.huashanlunjian.glbrender.render.RenderSystemFrameContext
+import com.huashanlunjian.glbrender.client.FirstPersonArm
 import com.huashanlunjian.glbrender.tools.editor.GlbPicker
 import top.fifthlight.blazerod.gl.GpuTexture
 import top.fifthlight.blazerod.gl.TextureFormat
@@ -68,6 +69,9 @@ fun main(args: Array<String>) {
     // Optional clip library: sample the clip from this GLB instead of the drawn one. Channels bind by node
     // name, so a rig that carries the standard Mixamo names can be driven by another rig's clips.
     val clipSourcePath = args.getOrNull(5)?.takeIf { it.isNotBlank() }?.let { Path.of(it) }
+    // Optional first-person-hand probe: "right"/"left" masks everything but that arm and draws it through the
+    // same view-space placement the game's hand slot uses, so the framing can be checked without Minecraft.
+    val armMask = args.getOrNull(6)?.takeIf { it.isNotBlank() }?.lowercase()
     // Optional material-mode probe: "vanilla" or "unlit" draws PBR primitives with that fallback material,
     // "bone" draws the editor's bone-region overlay on top of the normal render.
     val materialMode = when (args.getOrNull(4)?.lowercase()) {
@@ -100,7 +104,7 @@ fun main(args: Array<String>) {
     try {
         runBlocking {
             CoroutineScope(glDispatcher).async {
-                render(window, modelPath, outputPath, size, clipName, clipTime, materialMode, clipSourcePath)
+                render(window, modelPath, outputPath, size, clipName, clipTime, materialMode, clipSourcePath, armMask)
             }.await()
         }
     } finally {
@@ -121,6 +125,7 @@ private suspend fun render(
     clipTime: Float,
     materialMode: Int,
     clipSourcePath: Path?,
+    armMask: String?,
 ) = coroutineScope {
     GLFW.glfwMakeContextCurrent(window)
     GL.createCapabilities()
@@ -240,10 +245,33 @@ private suspend fun render(
     GL11.glClear(GL11.GL_COLOR_BUFFER_BIT or GL11.GL_DEPTH_BUFFER_BIT)
     GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0)
 
+    // First-person hand probe: hide everything but one arm and place it exactly as the game's hand slot does.
+    // The game cancels the camera rotation for the hand pass, so the modelview is identity here and the
+    // placement is the whole transform. Aspect is 16:9 like a typical window, squished into the square target.
+    val fpMatrix = Matrix4f()
+    var firstPerson = false
+    if (armMask != null) {
+        val left = armMask == "left"
+        if (FirstPersonArm.mask(instance, scene, left)) {
+            instance.updateRenderData(0f)
+            firstPerson = FirstPersonArm.placement(instance, scene, left, fpMatrix)
+        }
+        println("fp hand     = mask=$armMask resolved=$firstPerson")
+    }
+
     // A character rig stands at the origin with +y up and is a bit over one and a half meters tall, so
     // the camera looks at it from a few meters away with the whole bind pose inside the frame.
-    val cameraProjection = Matrix4f().perspective(Math.toRadians(40.0).toFloat(), 1f, 0.05f, 100f)
-    val cameraView = Matrix4f().lookAt(0f, 0.95f, 3.4f, 0f, 0.95f, 0f, 0f, 1f, 0f)
+    val cameraProjection = if (firstPerson) {
+        Matrix4f().perspective(Math.toRadians(70.0).toFloat(), 16f / 9f, 0.05f, 100f)
+    } else {
+        Matrix4f().perspective(Math.toRadians(40.0).toFloat(), 1f, 0.05f, 100f)
+    }
+    val cameraView = if (firstPerson) {
+        Matrix4f()
+    } else {
+        Matrix4f().lookAt(0f, 0.95f, 3.4f, 0f, 0.95f, 0f, 0f, 1f, 0f)
+    }
+    val modelMatrix = if (firstPerson) fpMatrix else Matrix4f()
     RenderSystem.setProjectionMatrix(cameraProjection, VertexSorting.DISTANCE_TO_ORIGIN)
     RenderSystem.getModelViewStack().set(cameraView)
     // The camera is a couple of meters away, so keep the fog beyond it or everything renders fogged.
@@ -279,14 +307,14 @@ private suspend fun render(
         renderer.drawScene(
             instance,
             GlbRenderTarget(colorView, depthView),
-            Matrix4f(),
+            modelMatrix,
             FULL_BRIGHT,
         )
     }
     renderer.drawScene(
         instance,
         GlbRenderTarget(colorView, depthView),
-        Matrix4f(),
+        modelMatrix,
         FULL_BRIGHT,
         materialMode = materialMode,
     )

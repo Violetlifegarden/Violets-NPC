@@ -129,15 +129,18 @@ tasks.register('offscreenRender', JavaExec) {
     args glb
     // Optional clip preview: -Pclip=<glTF clip name> -Ptime=<seconds into the clip>.
     // Optional material probe: -Pmaterial=vanilla|unlit draws PBR primitives with that fallback material.
+    // Optional first-person hand probe: -Parm=right|left masks the body away and frames the hand slot.
     def clip = gradle.startParameter.projectProperties['clip']
     def material = gradle.startParameter.projectProperties['material']
     def clips = gradle.startParameter.projectProperties['clips']
-    if (clip || material) {
-        // The tool takes [glb, outputPath, clip, time, materialMode, clipSource].
-        // materialMode is passed as an explicit empty slot so -Pclips lands in the clipSource position.
-        args material ? "build/offscreen-${material}.png" : 'build/offscreen-render.png', clip ?: '',
-            gradle.startParameter.projectProperties['time'] ?: '0.0', material ?: ''
-        if (clips) args clips
+    def arm = gradle.startParameter.projectProperties['arm']
+    if (clip || material || arm) {
+        // The tool takes [glb, outputPath, clip, time, materialMode, clipSource, arm]; every slot is passed
+        // explicitly so a later one lands in the right position.
+        def out = material ? "build/offscreen-${material}.png" :
+            (arm ? "build/offscreen-fp-${arm}.png" : 'build/offscreen-render.png')
+        args out, clip ?: '', gradle.startParameter.projectProperties['time'] ?: '0.0',
+            material ?: '', clips ?: '', arm ?: ''
     }
 }
 
