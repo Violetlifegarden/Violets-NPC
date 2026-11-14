@@ -151,30 +151,7 @@ object GlbNpcAnimator {
      * one or more candidate names: stock Mixamo calls the third spine link "Spine1"/"Spine2", while arms.glb — and
      * therefore every baked clip — calls them "Chest" and folds Spine2 away. Both forms resolve.
      */
-    private val MIXAMO_NAMES = mapOf(
-        HumanoidTag.HIPS to listOf("Hips"),
-        HumanoidTag.SPINE to listOf("Spine"),
-        HumanoidTag.CHEST to listOf("Chest", "Spine1"),
-        HumanoidTag.UPPER_CHEST to listOf("UpperChest", "Spine2"),
-        HumanoidTag.NECK to listOf("Neck"),
-        HumanoidTag.HEAD to listOf("Head"),
-        HumanoidTag.LEFT_SHOULDER to listOf("LeftShoulder"),
-        HumanoidTag.LEFT_UPPER_ARM to listOf("LeftArm"),
-        HumanoidTag.LEFT_LOWER_ARM to listOf("LeftForeArm"),
-        HumanoidTag.LEFT_HAND to listOf("LeftHand"),
-        HumanoidTag.RIGHT_SHOULDER to listOf("RightShoulder"),
-        HumanoidTag.RIGHT_UPPER_ARM to listOf("RightArm"),
-        HumanoidTag.RIGHT_LOWER_ARM to listOf("RightForeArm"),
-        HumanoidTag.RIGHT_HAND to listOf("RightHand"),
-        HumanoidTag.LEFT_UPPER_LEG to listOf("LeftUpLeg"),
-        HumanoidTag.LEFT_LOWER_LEG to listOf("LeftLeg"),
-        HumanoidTag.LEFT_FOOT to listOf("LeftFoot"),
-        HumanoidTag.LEFT_TOES to listOf("LeftToeBase"),
-        HumanoidTag.RIGHT_UPPER_LEG to listOf("RightUpLeg"),
-        HumanoidTag.RIGHT_LOWER_LEG to listOf("RightLeg"),
-        HumanoidTag.RIGHT_FOOT to listOf("RightFoot"),
-        HumanoidTag.RIGHT_TOES to listOf("RightToeBase"),
-    )
+    private val MIXAMO_NAMES = HumanoidTag.mixamoNames
 
     /**
      * Whether this scene has a resolvable head bone. The caller uses it to split yaw: with a head bone the body

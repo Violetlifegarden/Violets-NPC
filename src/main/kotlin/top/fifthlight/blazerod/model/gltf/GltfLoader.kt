@@ -353,7 +353,11 @@ internal class GltfLoader(
                 joints = skin.joints.map { NodeId(uuid, it) },
                 skeleton = skin.skeleton?.let { NodeId(uuid, it) },
                 inverseBindMatrices = inverseBindMatrices,
-                jointHumanoidTags = skin.joints.map { boneMapping?.get(it) },
+                jointHumanoidTags = skin.joints.map { index ->
+                    // VRM is authoritative when the file carries it; otherwise read the tag off the bone name, which
+                    // is what gives a Mixamo or MMD-derived rig a humanoidTagMap at all.
+                    boneMapping?.get(index) ?: gltf.nodes?.getOrNull(index)?.name?.let(HumanoidTag::fromBoneName)
+                },
             )
         } ?: listOf()
     }
@@ -447,7 +451,7 @@ internal class GltfLoader(
                     val targetNode = nodes[targetNodeId]
                         ?: throw GltfLoadException("Bad animation channel: target node $targetNodeId not found")
                     val targetNodeName = targetNode.name
-                    val targetHumanoidTag = targetNode.name?.let { HumanoidTag.fromVrmName(it) }
+                    val targetHumanoidTag = targetNode.name?.let(HumanoidTag::fromBoneName)
                     val sampler = animation.samplers.getOrNull(channel.sampler)
                         ?: throw GltfLoadException("Bad animation channel: unknown sampler ${channel.sampler}")
                     val inputAccessor = accessors.getOrNull(sampler.input)

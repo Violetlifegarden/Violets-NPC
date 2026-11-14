@@ -107,5 +107,95 @@ enum class HumanoidTag(
         fun fromVrmName(name: String): HumanoidTag? = vrmNameMap[name.lowercase()]
         fun fromPmxEnglish(name: String): HumanoidTag? = pmxEnglishMap[name.lowercase()]
         fun fromPmxJapanese(name: String): HumanoidTag? = pmxJapaneseMap[name.lowercase()]
+
+        /**
+         * The standard Mixamo skeleton. A tag maps to one or more names: stock Mixamo calls the third spine link
+         * "Spine1", while arms.glb — and therefore every baked clip — calls it "Chest". Both forms resolve.
+         */
+        val mixamoNames: Map<HumanoidTag, List<String>> = mapOf(
+            HIPS to listOf("Hips"),
+            SPINE to listOf("Spine"),
+            CHEST to listOf("Chest", "Spine1"),
+            UPPER_CHEST to listOf("UpperChest", "Spine2"),
+            NECK to listOf("Neck"),
+            HEAD to listOf("Head"),
+            LEFT_SHOULDER to listOf("LeftShoulder"),
+            LEFT_UPPER_ARM to listOf("LeftArm"),
+            LEFT_LOWER_ARM to listOf("LeftForeArm"),
+            LEFT_HAND to listOf("LeftHand"),
+            RIGHT_SHOULDER to listOf("RightShoulder"),
+            RIGHT_UPPER_ARM to listOf("RightArm"),
+            RIGHT_LOWER_ARM to listOf("RightForeArm"),
+            RIGHT_HAND to listOf("RightHand"),
+            LEFT_UPPER_LEG to listOf("LeftUpLeg"),
+            LEFT_LOWER_LEG to listOf("LeftLeg"),
+            LEFT_FOOT to listOf("LeftFoot"),
+            LEFT_TOES to listOf("LeftToeBase"),
+            RIGHT_UPPER_LEG to listOf("RightUpLeg"),
+            RIGHT_LOWER_LEG to listOf("RightLeg"),
+            RIGHT_FOOT to listOf("RightFoot"),
+            RIGHT_TOES to listOf("RightToeBase"),
+        )
+
+        private val mixamoNameMap = mixamoNames.flatMap { (tag, names) -> names.map { it.lowercase() to tag } }
+            .toMap()
+
+        private const val MIXAMO_PREFIX = "mixamorig_"
+
+        /**
+         * Resolves a Mixamo bone, in either separator form (`mixamorig:Head` from glTF, `mixamorig_Head` from the
+         * Godot bake). Only the prefixed reading resolves: a bare `LeftLeg` means the shin to Mixamo and the thigh to
+         * PMX, so unprefix names go through [fromBoneName], which tries the PMX reading first.
+         */
+        fun fromMixamoName(name: String): HumanoidTag? {
+            val normalized = name.replace(':', '_')
+            val at = normalized.lastIndexOf(MIXAMO_PREFIX, ignoreCase = true)
+            if (at < 0) return null
+            return mixamoNameMap[normalized.substring(at + MIXAMO_PREFIX.length).lowercase()]
+        }
+
+        /** `腕.L`, `Arm.L`, `親指１.L.001` — the side rides on a suffix instead of a 左/右 prefix. */
+        private val MMD_SIDE_SUFFIX = Regex("""^(.+?)\s*[._-]\s*([LlRr])$""")
+
+        /** Blender appends `.001`, `.002`, … to duplicated bone names. */
+        private val DUPLICATE_SUFFIX = Regex("""\.\d{3}$""")
+
+        /**
+         * MMD rigs spell the same deform bone several ways. The toe is the one that varies: the PMX reference calls
+         * it つま先, while MMD model rigs ship 足先 / 足先EX (the extended tip that ground-alignment uses). Both mean
+         * "the ball of the foot" here, and the ordered preference picks 足先EX ahead of the rarer plain 足先.
+         */
+        private val MMD_BASE_ALIASES = mapOf(
+            "足先EX" to "つま先",
+            "足先" to "つま先",
+        )
+
+        /**
+         * Resolves a bone from whichever naming scheme it carries: VRM, PMX (English or Japanese), Mixamo, or the
+         * MMD-with-side-suffix style that every rig exported out of Blender's MMD importer uses.
+         *
+         * MMD names its limbs with a 左/右 prefix, but the `.L`/`.R` suffix style says the same thing the other way
+         * round, so the base name is re-tried under each prefix. Base names that are not standard deform bones — the
+         * twist bones (腕捩), the clothing and helper bones (腰キャンセル, 胸1) — stay unresolved and undriven.
+         */
+        fun fromBoneName(name: String): HumanoidTag? =
+            fromVrmName(name)
+                ?: fromPmxEnglish(name)
+                ?: fromPmxJapanese(name)
+                ?: fromMixamoName(name)
+                ?: fromMmdSideName(name)
+
+        private fun fromMmdSideName(name: String): HumanoidTag? {
+            val match = MMD_SIDE_SUFFIX.matchEntire(name.replace(DUPLICATE_SUFFIX, "")) ?: return null
+            val base = match.groupValues[1]
+            val side = match.groupValues[2]
+            val prefix = if (side.equals("l", ignoreCase = true)) "左" else "右"
+            val english = if (side.equals("l", ignoreCase = true)) "left" else "right"
+            return fromPmxJapanese(prefix + base)
+                ?: fromPmxEnglish(english + base)
+                ?: MMD_BASE_ALIASES[base]?.let { alias ->
+                    fromPmxJapanese(prefix + alias) ?: fromPmxEnglish(english + alias)
+                }
+        }
     }
 }
