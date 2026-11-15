@@ -5,14 +5,17 @@ import net.minecraft.world.phys.Vec3
 
 /**
  * The NPC's behavior seam: action intents are recorded here (walk to a point, follow an entity, hold, look at
- * something), applied once per tick after the AI has run, and queried by the goals. Scripts are the first caller;
- * the goal set consults [movementClaimed] and stands down while a claim exists, which is the same contract the old
- * `scriptedMovement` flag expressed — now with an actual vocabulary behind it, so a future AI goal or scene director
- * can drive the NPC through these verbs instead of poking navigation directly.
+ * something, perform a one-shot), applied once per tick after the AI has run, and queried by the goals. Scripts are
+ * the first caller; the goal set consults [movementClaimed] and stands down while a claim exists, which is the same
+ * contract the old `scriptedMovement` flag expressed — now with an actual vocabulary behind it, so a future AI goal or
+ * scene director can drive the NPC through these verbs instead of poking navigation directly.
  *
  * Movement claims are persistent on purpose: [moveTo] keeps the claim after arrival ("stand where I arrived"),
  * [follow] keeps it until the target is lost or [release] is called, and [hold] stays claimed too. A staged scene must
  * not be taken over by wander/combat the moment it stops walking; [release] is the single hand-back.
+ *
+ * One-shot actions ([perform]) are the exception to that persistence: they carry their own length and hand back
+ * automatically when it runs out, because a performance that never ends is a frozen NPC.
  *
  * Server-side only, not thread-safe: scripts, goals and [tick] all run on the server thread.
  */
@@ -29,11 +32,18 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
     private var lookPoint: Vec3? = null
     private var lookEntity: Entity? = null
 
+    private var action: GlbAction? = null
+    private var actionTicks = 0
+    private var actionRooted = false
+
     /** True while a non-AI intent owns locomotion; every AI goal that holds the MOVE flag bows out until [release]. */
     val movementClaimed: Boolean get() = kind != MoveKind.AI
 
     /** True while something keeps the head turned. Look intents are independent of the movement claim. */
     val lookClaimed: Boolean get() = lookPoint != null || lookEntity != null
+
+    /** The one-shot action currently playing, or null when the locomotion table owns the pose. */
+    val currentAction: String? get() = action?.id
 
     /** True while a claimed intent still has somewhere to go (holding, or an arrived leg, reads as false). */
     val isMoving: Boolean
@@ -80,8 +90,9 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
         npc.navigation.stop()
     }
 
-    /** Hands locomotion and look back to the AI. */
+    /** Hands locomotion and look back to the AI, and stops any performance still playing. */
     fun release() {
+        clearAction()
         kind = MoveKind.AI
         target = null
         followTarget = null
@@ -90,6 +101,48 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
         lookEntity = null
         // Drop the leftover route so the first AI goal can pick its own without a half-finished leg.
         if (!npc.level().isClientSide) npc.navigation.stop()
+    }
+
+    // ---- One-shot actions ----
+
+    /**
+     * Plays [raw] as a one-shot, replacing whatever action was running. Returns false for a blank/oversized name or
+     * on the client. The action expires on its own after its registered length; a rooted one ([GlbAction.roots])
+     * takes locomotion over for the duration and hands it back to the AI when it ends, so a dance is not walked out
+     * of by wander. A non-rooted one leaves movement alone, which is what lets a gesture play while walking.
+     */
+    fun perform(raw: String): Boolean {
+        if (npc.level().isClientSide) return false
+        val resolved = GlbNpcActions.resolve(raw) ?: return false
+        if (resolved.roots) {
+            actionRooted = true
+            kind = MoveKind.HOLD
+            target = null
+            followTarget = null
+            repathCooldown = 0
+            npc.navigation.stop()
+        }
+        // A non-rooted follow-up keeps an existing hold: chaining dance -> attack must not let wander walk the NPC
+        // away mid-sequence. The hold ends when the chain does (or on cancelAction/release).
+        action = resolved
+        actionTicks = resolved.ticks
+        npc.entityData.set(GlbNpcActions.DATA_ACTION, resolved.id)
+        npc.entityData.set(GlbNpcActions.DATA_ACTION_EPOCH, npc.entityData.get(GlbNpcActions.DATA_ACTION_EPOCH) + 1)
+        return true
+    }
+
+    /** Stops the current performance early, handing locomotion back if the action had taken it. */
+    fun cancelAction() {
+        val rooted = actionRooted
+        clearAction()
+        if (rooted) release()
+    }
+
+    private fun clearAction() {
+        action = null
+        actionTicks = 0
+        actionRooted = false
+        if (!npc.level().isClientSide) npc.entityData.set(GlbNpcActions.DATA_ACTION, "")
     }
 
     // ---- Look verbs ----
@@ -118,8 +171,24 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
      * own `stop()`. Without re-issuing here, a `moveTo` issued once would be erased on the following tick.
      */
     fun tick() {
+        tickAction()
         if (movementClaimed) maintainMovement()
         maintainLook()
+    }
+
+    /**
+     * Counts the performance down server-side. The client does not track the length: it plays the clip while the
+     * synced id is set and returns to the locomotion table when the server clears it, so there is one clock and no
+     * per-tick sync.
+     */
+    private fun tickAction() {
+        if (action == null) return
+        if (npc.isDeadOrDying) {
+            cancelAction()
+            return
+        }
+        actionTicks--
+        if (actionTicks <= 0) cancelAction()
     }
 
     private fun maintainMovement() {

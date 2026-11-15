@@ -111,10 +111,18 @@ object GlbNpcModels {
             val clips = GlbModelRegistry.clipsFor(modelId)
             if (!clips.isNullOrEmpty()) {
                 val gameTick = Minecraft.getInstance().level?.gameTime ?: entity.tickCount.toLong()
-                // A clip name in the synced config is the scripted/editor override; empty means the locomotion table.
-                val forced = entity.config.clip.takeIf { it.isNotEmpty() }?.let { name ->
-                    GlbClipIntent(
-                        name = name,
+                // A running one-shot action outranks the editor/script clip override: it is what the server is
+                // performing right now and it expires on its own, whereas config.clip persists until cleared.
+                val action = entity.actionId.takeIf { it.isNotEmpty() }
+                val forced = when {
+                    action != null -> GlbClipIntent(
+                        name = action,
+                        loop = GlbLoopMode.PLAY_ONCE,
+                        epoch = entity.actionEpoch,
+                    )
+
+                    entity.config.clip.isNotEmpty() -> GlbClipIntent(
+                        name = entity.config.clip,
                         loop = if (entity.config.clipMode == GlbNpcConfig.CLIP_ONCE) {
                             GlbLoopMode.PLAY_ONCE
                         } else {
@@ -124,14 +132,17 @@ object GlbNpcModels {
                         phase = entity.config.clipPhase,
                         epoch = entity.config.clipEpoch,
                     )
+
+                    else -> null
                 }
                 GlbNpcAnimator.animate(
                     entry.anim, entity, instance, clips,
                     GlbModelRegistry.animationTable, gameTick, partialTick, forced,
                 )
-            } else if (clips != null && entity.config.clip.isNotEmpty()) {
+            } else if (clips != null && (entity.actionId.isNotEmpty() || entity.config.clip.isNotEmpty())) {
                 // A model without clips never reaches the animator, so its forced-clip warning happens here.
-                GlbNpcAnimator.reportNoClips(entry.anim, entity, entity.config.clip, modelId)
+                val name = entity.actionId.ifEmpty { entity.config.clip }
+                GlbNpcAnimator.reportNoClips(entry.anim, entity, name, modelId)
             }
             instance.updateRenderData(partialTick)
 

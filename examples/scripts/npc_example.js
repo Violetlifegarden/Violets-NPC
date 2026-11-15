@@ -15,6 +15,12 @@
 //                            片段名必须是模型里真实存在的 clip（不区分大小写）；写错会回退到自动状态机，
 //                            并在游戏内/日志提示一次可用清单。看清单：AI 页 Animation 控件循环，或 Display·Model Preview。
 //                            setClipSpeed(speed) / syncClip(phase)
+//                      表演动作：perform(name) 演一个一次性动作，演完自动回到走路/待机状态机（返回是否启动成功）
+//                            内置 attack / dance / leap / dash_leap / jump / land；其它名字＝播同名 clip 一次，
+//                            所以新烘出来的动作不用改代码就能演。dance 会把 NPC 钉在原地直到演完，其余不影响移动。
+//                            cancelAction() 提前结束 / getAction() 当前动作名（""＝没有在演）
+//                            与 playClip 的区别：perform 是运行时状态，不进存档、不显示在编辑器里、会自己到期；
+//                            playClip 写的是持久配置，一旦播 "once" 就停在最后一帧直到 clearClip。
 //                      感知：getHealthFraction() / getFactionId() / getFactionName() / getTarget()
 //                            getDistanceTo(other) / canSee(other) / getDimension() / getDayTime()
 //                            isDaytime() / isRaining() / nearbyActors([range]) / nearbyPlayers([range])
@@ -58,6 +64,7 @@
 //   世界脚本的 init/tick 会对每只 NPC 各触发一次，所以一场戏要从 interact 这类「只触发一次」的事件里开始。
 
 var talks = 0;
+var ACTIONS = ["attack", "dance", "leap", "dash_leap", "jump", "land"];
 
 function init(event) {
     event.getNpc().say("（我的脚本已加载）");
@@ -68,6 +75,9 @@ function interact(event) {
     var player = event.getPlayer();
     talks = talks + 1;
     npc.lookAtPlayer(player);
+    // 每次右键换下一个一次性动作：演完自动回到走路/待机状态机，不用 clearClip。
+    // dance 会钉在原地演完（212 tick），其余不接管移动。模型缺这个 clip 时会在聊天栏提示一次可用清单。
+    npc.perform(ACTIONS[(talks - 1) % ACTIONS.length]);
     player.sendMessage("[" + npc.getDisplayName() + "] 你好，" + player.getName() + "！");
     if (talks === 3) npc.say("今天已经聊了三次了。");
 }
@@ -173,6 +183,17 @@ function interact(event) {
 //     npc.setScale(1.5);                                // 放大 1.5 倍
 //     // npc.clearTint(); npc.clearScale();             // 恢复原样
 //     // npc.setVisible(false);                         // 隐藏模型/影子/名牌（AI 与交互不受影响）
+// }
+
+// 表演动作示例：一次性动作，演完自己回到状态机，不用 clearClip，也不会写进存档。
+// function interact(event) {
+//     var npc = event.getNpc();
+//     npc.perform("dance");                             // 钉在原地跳完 dance（arms.glb 实测 212 tick）
+//     stage.after(220, function () { npc.say("跳完了"); });
+//     // npc.perform("attack");                         // 35 tick，不接管移动，可以边走边演
+//     // npc.perform("wave");                           // 模型里有 wave 这个 clip 就能演；没有会提示一次可用清单
+//     // npc.cancelAction();                            // 提前结束，把移动交还给 AI
+//     // npc.say(npc.getAction());                      // 当前动作名，""＝没有在演
 // }
 
 // 时间线示例：stage 每服务器 tick 推进一次（20 tick = 1 秒），脚本停用/重载时自动清空。

@@ -128,7 +128,14 @@ class GlbNpc(type: EntityType<out PathfinderMob>, level: Level) : PathfinderMob(
     override fun defineSynchedData(builder: SynchedEntityData.Builder) {
         super.defineSynchedData(builder)
         GlbNpcConfig.defineSynchedData(builder)
+        GlbNpcActions.defineSynchedData(builder)
     }
+
+    /** The one-shot action playing on this NPC ("" = none), synced for the renderer. Runtime-only, never in NBT. */
+    val actionId: String get() = entityData.get(GlbNpcActions.DATA_ACTION)
+
+    /** Performance counter; a change means "restart this clip from the beginning", even for the same action id. */
+    val actionEpoch: Int get() = entityData.get(GlbNpcActions.DATA_ACTION_EPOCH)
 
     override fun tick() {
         super.tick()
@@ -714,6 +721,7 @@ class GlbNpc(type: EntityType<out PathfinderMob>, level: Level) : PathfinderMob(
             // a fresh JVM (e.g. loaded from a save) throws ArrayIndexOutOfBoundsException. Class initialization runs
             // before any constructor, so this is early enough.
             GlbNpcConfig.ensureAccessorsRegistered()
+            GlbNpcActions.ensureAccessorsRegistered()
         }
 
         fun attributes(): AttributeSupplier.Builder =

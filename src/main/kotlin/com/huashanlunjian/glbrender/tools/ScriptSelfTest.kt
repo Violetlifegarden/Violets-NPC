@@ -296,8 +296,8 @@ fun main() {
     npcExample.fire("init", FakeEvent(exampleNpc))
     npcExample.fire("interact", FakeInteractEvent(exampleNpc, examplePlayer))
     check(!npcExample.errored) { "per-NPC example failed: $npcExampleLines" }
-    check(exampleNpc.actions == listOf("lookAtPlayer(Steve)")) {
-        "per-NPC example lookAtPlayer missing: ${exampleNpc.actions}"
+    check(exampleNpc.actions == listOf("lookAtPlayer(Steve)", "perform(attack)")) {
+        "per-NPC example lookAtPlayer/perform missing: ${exampleNpc.actions}"
     }
     check(examplePlayer.messages.single() == "[Violet] 你好，Steve！") {
         "per-NPC example sendMessage missing: ${examplePlayer.messages}"
@@ -326,6 +326,12 @@ fun main() {
                 npc.playClip("Wave", "once");
                 npc.setClipSpeed(0.5);
                 npc.syncClip(0.25);
+                npc.perform("dance");
+                if (npc.getAction() == "dance") npc.say("action ok");
+                npc.perform("attack");
+                npc.cancelAction();
+                npc.perform("");
+                if (npc.getAction() == "") npc.say("cancel ok");
                 npc.setTint(16744448);
                 npc.clearTint();
                 npc.setGlow(true);
@@ -363,6 +369,10 @@ fun main() {
             "playClip(Wave,once)",
             "setClipSpeed(0.5)",
             "syncClip(0.25)",
+            "perform(dance)",
+            "perform(attack)",
+            "cancelAction()",
+            "perform()",
             "setTint(16744448)",
             "clearTint()",
             "setGlow(true)",
@@ -381,7 +391,9 @@ fun main() {
             "stopTimer(beat)",
         ),
     ) { "action API dispatch wrong: ${actionNpc.actions}" }
-    check(actionNpc.said == listOf("move ok", "hp ok")) { "health/movement getters wrong: ${actionNpc.said}" }
+    check(actionNpc.said == listOf("action ok", "cancel ok", "move ok", "hp ok")) {
+        "health/movement getters wrong: ${actionNpc.said}"
+    }
 
     // Perception API: branches read the world through getters, and the nearby queries come back as JS-indexable
     // arrays (Java arrays, not java.util.List — Nashorn gives those `.length` and `[i]` with no conversion step).
@@ -645,6 +657,22 @@ class FakeNpc(private val name: String) {
     fun walkToPlayer(player: FakePlayer, speed: Double = 1.0) {
         actions += "walkToPlayer(${player.getName()})"
     }
+
+    private var currentAction = ""
+
+    fun perform(action: String): Boolean {
+        actions += "perform($action)"
+        if (action.isBlank()) return false
+        currentAction = action
+        return true
+    }
+
+    fun cancelAction() {
+        actions += "cancelAction()"
+        currentAction = ""
+    }
+
+    fun getAction(): String = currentAction
 
     fun playClip(name: String) {
         actions += "playClip($name)"

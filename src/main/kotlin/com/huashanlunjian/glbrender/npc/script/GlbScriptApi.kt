@@ -304,6 +304,29 @@ class GlbScriptNpc(@get:JvmSynthetic internal val npc: GlbNpc) {
         npc.teleportTo(x, y, z)
     }
 
+    // ---- One-shot actions (what the NPC performs) ----
+
+    /**
+     * Performs [action] once, then returns to the automatic locomotion clips on its own. Returns true when it
+     * started, false for a blank name or on the client.
+     *
+     * Built-ins: `attack`, `dance`, `leap`, `dash_leap`, `jump`, `land`. Any other name plays the glTF clip of that
+     * name once, so a newly baked motion works without a code change (a missing clip is reported once with the names
+     * the model does ship). `dance` roots the NPC for its length; the others leave movement alone, so a gesture can
+     * play while walking. Calling it again restarts the performance, even with the same name.
+     *
+     * Unlike [playClip] this is runtime state: it is not saved, not shown in the editor, and expires by itself.
+     */
+    fun perform(action: String): Boolean = npc.behavior.perform(action)
+
+    /** Stops the current performance early, handing locomotion back to the AI if the action had taken it. */
+    fun cancelAction() {
+        npc.behavior.cancelAction()
+    }
+
+    /** The action currently playing, or `""` when the locomotion table owns the pose. */
+    fun getAction(): String = npc.behavior.currentAction ?: ""
+
     /** Forces a clip by name (case-insensitive), looping. Unknown names fall back to the automatic state machine. */
     fun playClip(name: String) {
         forceClip(name, GlbNpcConfig.CLIP_LOOP)

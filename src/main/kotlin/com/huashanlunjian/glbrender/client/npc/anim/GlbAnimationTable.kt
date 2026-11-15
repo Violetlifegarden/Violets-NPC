@@ -130,7 +130,10 @@ object GlbAnimationTables {
             GlbAnimState("sleep", listOf("sleep", "lay", "lying"), GlbLoopMode.LOOP, PRIORITY_HIGH) {
                 it.isSleeping
             },
-            GlbAnimState("attack", listOf("attack", "hurt"), GlbLoopMode.PLAY_ONCE, PRIORITY_NORMAL) {
+            // A hurt reaction, not an attack: the predicate is the red-tint counter. Blows the NPC *deals* are
+            // animated by the masked swing overlay in GlbNpcAnimator.applyAction, and staged performances by the
+            // one-shot action slot, so neither belongs in this row.
+            GlbAnimState("hurt", listOf("hurt", "attack"), GlbLoopMode.PLAY_ONCE, PRIORITY_NORMAL) {
                 it.hurtTime > 0
             },
             GlbAnimState("swim", listOf("swim"), GlbLoopMode.LOOP, PRIORITY_NORMAL) {
