@@ -647,6 +647,44 @@ fun main() {
         "delayed particles missing: ${effectsNpc.actions}"
     }
 
+    // The movement acceptance scene: the world script a user right-clicks to see the movement module work. Every beat
+    // is driven by stage.until on the arrival state rather than a guessed delay, so running it end to end here proves
+    // the whole chain — turn, tight-radius walk, arrival cue, route, jump, slow motion, freeze, restore, hand back.
+    val movePath = java.nio.file.Paths.get("examples/scripts/move_demo.js")
+    check(java.nio.file.Files.isRegularFile(movePath)) { "move example missing at ${movePath.toAbsolutePath()}" }
+    val moveNpc = FakeNpc("Mover")
+    val movePlayer = FakePlayer("Steve")
+    val moveHost = GlbScriptHost(
+        "move_demo.js",
+        GlbScriptEngines.create(GlbScriptEngines.JAVASCRIPT) ?: error("Nashorn could not create an engine"),
+        listOf(java.nio.file.Files.readString(movePath)),
+        mapOf(),
+    ) { }
+    moveHost.fire("interact", FakeInteractEvent(moveNpc, movePlayer))
+    check(!moveHost.errored) { "move script failed on interact: ${moveNpc.actions}" }
+    check("facePlayer(Steve,15)" in moveNpc.actions) { "move script did not turn: ${moveNpc.actions}" }
+    repeat(300) {
+        moveNpc.advanceMove()
+        moveHost.tickStage()
+    }
+    check(!moveHost.errored) { "move script failed while running: ${moveNpc.actions}" }
+    check(moveNpc.actions.any { it.startsWith("walkTo(") && it.endsWith(",0.3)") }) {
+        "tight-radius walk missing: ${moveNpc.actions}"
+    }
+    check("perform(attack)" in moveNpc.actions) { "arrival did not cue the action: ${moveNpc.actions}" }
+    check(moveNpc.actions.any { it.startsWith("walkPath(") }) { "route missing: ${moveNpc.actions}" }
+    check("jump()" in moveNpc.actions) { "jump missing: ${moveNpc.actions}" }
+    check("setAnimSpeed(0.3)" in moveNpc.actions && "setAnimPaused(true)" in moveNpc.actions) {
+        "slow-motion/freeze missing: ${moveNpc.actions}"
+    }
+    check("setAnimPaused(false)" in moveNpc.actions && "setAnimSpeed(1.0)" in moveNpc.actions) {
+        "clock not restored: ${moveNpc.actions}"
+    }
+    check("releaseMovement()" in moveNpc.actions) { "scene did not hand movement back: ${moveNpc.actions}" }
+    check(movePlayer.messages.last() == "[move] 6/6 收场，移动交还 AI。") {
+        "scene did not reach its last beat: ${movePlayer.messages}"
+    }
+
     // Camera math: the client turns a look point back into the camera's yaw/pitch every frame, so these angles have to
     // match vanilla's convention (yaw 0 = +Z, yaw 90 = -X, pitch positive = down) or every shot is aimed wrong.
     fun anglesTo(dx: Double, dy: Double, dz: Double) = GlbCameraMath.lookAngles(0.0, 0.0, 0.0, dx, dy, dz)
