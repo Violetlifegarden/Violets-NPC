@@ -131,6 +131,8 @@ class GlbNpc(type: EntityType<out PathfinderMob>, level: Level) : PathfinderMob(
         GlbNpcConfig.defineSynchedData(builder)
         GlbNpcActions.defineSynchedData(builder)
         builder.define(DATA_FACING, Float.NaN)
+        builder.define(DATA_ANIM_PAUSED, false)
+        builder.define(DATA_ANIM_SPEED, 1f)
     }
 
     /** The one-shot action playing on this NPC ("" = none), synced for the renderer. Runtime-only, never in NBT. */
@@ -144,6 +146,12 @@ class GlbNpc(type: EntityType<out PathfinderMob>, level: Level) : PathfinderMob(
      * (it recomputes it from the direction of travel on each side), so a claimed facing has to ride its own value.
      */
     val facingYaw: Float get() = entityData.get(DATA_FACING)
+
+    /** Freezes the actor's clip playback (a tableau beat). Runtime-only; the swing overlay and head look still respond. */
+    val animPaused: Boolean get() = entityData.get(DATA_ANIM_PAUSED)
+
+    /** Global clip playback scale, on top of any forced-clip speed. Runtime-only; 1.0 is the authored speed. */
+    val animSpeed: Float get() = entityData.get(DATA_ANIM_SPEED)
 
     override fun tick() {
         super.tick()
@@ -744,6 +752,16 @@ class GlbNpc(type: EntityType<out PathfinderMob>, level: Level) : PathfinderMob(
          * class-init, which is the timing defineId needs (see the init block above), so no ensure-call is required.
          */
         internal val DATA_FACING: EntityDataAccessor<Float> =
+            SynchedEntityData.defineId(GlbNpc::class.java, EntityDataSerializers.FLOAT)
+
+        /**
+         * The staging clock, runtime-only like the action slot and deliberately absent from NBT: a scene that pauses
+         * an actor and then fails must not leave it frozen across a world reload, and there is no editor control that
+         * would show the author why.
+         */
+        internal val DATA_ANIM_PAUSED: EntityDataAccessor<Boolean> =
+            SynchedEntityData.defineId(GlbNpc::class.java, EntityDataSerializers.BOOLEAN)
+        internal val DATA_ANIM_SPEED: EntityDataAccessor<Float> =
             SynchedEntityData.defineId(GlbNpc::class.java, EntityDataSerializers.FLOAT)
 
         fun attributes(): AttributeSupplier.Builder =

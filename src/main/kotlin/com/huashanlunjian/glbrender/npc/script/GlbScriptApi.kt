@@ -531,6 +531,28 @@ class GlbScriptNpc(@get:JvmSynthetic internal val npc: GlbNpc) {
         npc.config.clipEpoch = npc.config.clipEpoch + 1
     }
 
+    // ---- Staging clock (freezes / scales every clip, not just a forced one) ----
+    // Runtime-only like `perform`: not saved and not shown in the editor, so a scene that fails mid-beat cannot leave
+    // an actor frozen across a world reload. An in-flight transition still settles, and the swing overlay / head look
+    // are pose layers that keep responding — the clock governs clip playback, not the whole pose.
+
+    /** Freezes clip playback for a tableau beat; `setAnimPaused(false)` resumes it. */
+    fun setAnimPaused(paused: Boolean) {
+        if (!npc.level().isClientSide) npc.entityData.set(GlbNpc.DATA_ANIM_PAUSED, paused)
+    }
+
+    /**
+     * Scales every clip's playback (0.05..8, default 1.0), on top of any [setClipSpeed] — slow motion for a dramatic
+     * beat. It does not change how fast the NPC actually walks, so a slowed actor's feet slip against the ground.
+     */
+    fun setAnimSpeed(scale: Double) {
+        if (npc.level().isClientSide || !scale.isFinite()) return
+        npc.entityData.set(
+            GlbNpc.DATA_ANIM_SPEED,
+            scale.toFloat().coerceIn(GlbNpcConfig.CLIP_SPEED_MIN, GlbNpcConfig.CLIP_SPEED_MAX),
+        )
+    }
+
     // ---- Render intents (how the NPC looks) ----
     // These write the same synced config the editor's controls write, so every tracking client sees the change with
     // no per-frame channel. A scene sets them per beat, not per tick.
@@ -578,6 +600,28 @@ class GlbScriptNpc(@get:JvmSynthetic internal val npc: GlbNpc) {
         if (!npc.level().isClientSide) npc.config.scale = Float.NaN
     }
 
+    /**
+     * Adds [degrees] to the model's facing, on top of the descriptor's own yaw offset. The rescue verb for an asset
+     * that faces backwards, without editing its descriptor JSON.
+     */
+    fun setYawOffset(degrees: Double) {
+        if (npc.level().isClientSide || !degrees.isFinite()) return
+        npc.config.yawOffset = degrees.toFloat().coerceIn(-MAX_YAW_OFFSET, MAX_YAW_OFFSET)
+    }
+
+    /** Raises or lowers the model by [blocks] relative to its feet, on top of the descriptor's ground offset. */
+    fun setGroundOffset(blocks: Double) {
+        if (npc.level().isClientSide || !blocks.isFinite()) return
+        npc.config.groundOffsetY = blocks.toFloat().coerceIn(-MAX_GROUND_OFFSET, MAX_GROUND_OFFSET)
+    }
+
+    /** Drops both offsets back to the model descriptor's values. */
+    fun clearOffsets() {
+        if (npc.level().isClientSide) return
+        npc.config.yawOffset = Float.NaN
+        npc.config.groundOffsetY = Float.NaN
+    }
+
     private fun forceClip(name: String, mode: Int) {
         if (npc.level().isClientSide) return
         npc.config.clip = name.trim()
@@ -616,6 +660,9 @@ class GlbScriptNpc(@get:JvmSynthetic internal val npc: GlbNpc) {
         /** Bounds a route so a script cannot hand the behavior seam an unbounded list of marks. */
         const val MAX_PATH_POINTS = 64
         const val OPAQUE_ALPHA = 0xFF000000.toInt()
+        /** Bounds for the per-instance transform offsets, so a script cannot fling the model out of the world. */
+        const val MAX_YAW_OFFSET = 360f
+        const val MAX_GROUND_OFFSET = 16f
         const val DEFAULT_ATTACK_RANGE = 3.0
         const val MIN_ATTACK_RANGE = 0.5
         const val MAX_ATTACK_RANGE = 6.0

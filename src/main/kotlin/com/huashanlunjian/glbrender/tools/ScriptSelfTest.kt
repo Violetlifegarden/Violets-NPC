@@ -416,6 +416,9 @@ fun main() {
                 npc.playClip("Wave", "once");
                 npc.setClipSpeed(0.5);
                 npc.syncClip(0.25);
+                npc.setAnimPaused(true);
+                npc.setAnimSpeed(0.25);
+                npc.setAnimPaused(false);
                 npc.perform("dance");
                 if (npc.getAction() == "dance") npc.say("action ok");
                 npc.perform("attack");
@@ -428,6 +431,9 @@ fun main() {
                 npc.setShading("unlit");
                 npc.setScale(1.5);
                 npc.clearScale();
+                npc.setYawOffset(180);
+                npc.setGroundOffset(0.25);
+                npc.clearOffsets();
                 npc.setVisible(false);
                 npc.teleport(4, 70, 4);
                 npc.followPlayer(player);
@@ -476,6 +482,9 @@ fun main() {
             "playClip(Wave,once)",
             "setClipSpeed(0.5)",
             "syncClip(0.25)",
+            "setAnimPaused(true)",
+            "setAnimSpeed(0.25)",
+            "setAnimPaused(false)",
             "perform(dance)",
             "perform(attack)",
             "cancelAction()",
@@ -486,6 +495,9 @@ fun main() {
             "setShading(unlit)",
             "setScale(1.5)",
             "clearScale()",
+            "setYawOffset(180.0)",
+            "setGroundOffset(0.25)",
+            "clearOffsets()",
             "setVisible(false)",
             "teleport(4.0,70.0,4.0)",
             "followPlayer(Steve,1.0)",
@@ -889,6 +901,26 @@ class FakeNpc(private val name: String) {
 
     fun syncClip(phase: Double) {
         actions += "syncClip($phase)"
+    }
+
+    fun setAnimPaused(paused: Boolean) {
+        actions += "setAnimPaused($paused)"
+    }
+
+    fun setAnimSpeed(scale: Double) {
+        actions += "setAnimSpeed($scale)"
+    }
+
+    fun setYawOffset(degrees: Double) {
+        actions += "setYawOffset($degrees)"
+    }
+
+    fun setGroundOffset(blocks: Double) {
+        actions += "setGroundOffset($blocks)"
+    }
+
+    fun clearOffsets() {
+        actions += "clearOffsets()"
     }
 
     fun setVisible(visible: Boolean) {

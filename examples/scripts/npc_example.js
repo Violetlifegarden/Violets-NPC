@@ -27,6 +27,10 @@
 //                            片段名必须是模型里真实存在的 clip（不区分大小写）；写错会回退到自动状态机，
 //                            并在游戏内/日志提示一次可用清单。看清单：AI 页 Animation 控件循环，或 Display·Model Preview。
 //                            setClipSpeed(speed) / syncClip(phase)
+//                            演出时钟：setAnimPaused(bool) 定格/恢复所有 clip（不只是 forced 的那个）
+//                                  setAnimSpeed(0.05..8) 全局慢放/快放，叠在 setClipSpeed 之上
+//                                  两者都是运行时状态：不存档、编辑器里也不显示，所以脚本中途挂掉不会把 NPC 永久冻住。
+//                                  只管 clip 播放，不管实际移动速度（慢放时脚会滑）；挥手叠层与转头照常响应。
 //                      表演动作：perform(name) 演一个一次性动作，演完自动回到走路/待机状态机（返回是否启动成功）
 //                            内置 attack / dance / leap / dash_leap / jump / land；其它名字＝播同名 clip 一次，
 //                            所以新烘出来的动作不用改代码就能演。dance 会把 NPC 钉在原地直到演完，其余不影响移动。
@@ -39,6 +43,8 @@
 //                            nearby* 返回数组（用 .length 和 [i]，最近的排在前面，默认 16 格，最多 64 格）
 //                      外观：setVisible(bool) / setTint(0xRRGGBB) / clearTint / setGlow(bool)
 //                            setShading("pbr"|"vanilla"|"unlit") / setScale(n) / clearScale
+//                            setYawOffset(度) / setGroundOffset(格) / clearOffsets()
+//                            偏移叠加在模型描述符之上，用来救「模型背对镜头」「脚陷进地面」，不必改 JSON。
 //                      定时器：startTimer(id,ticks[,repeat]) / stopTimer(id) / isTimerRunning(id)
 //                      演出特效：flash(0xRRGGBB[,ticks]) 模型闪色后自动褪回（受击闪白/闪红，默认 8 tick）
 //                            bubble(text[,ticks]) 头顶气泡说话（默认 60 tick = 3 秒）
@@ -269,6 +275,26 @@ function interact(event) {
 //     // npc.say(npc.getAction());                      // 当前动作名，""＝没有在演
 // }
 
+// 演出时钟示例：慢动作一击 → 定格半秒 → 恢复正常。
+// function interact(event) {
+//     var npc = event.getNpc();
+//     var other = cast.named("1919810");
+//     if (other === null) return;
+//     npc.setAnimSpeed(0.3);                               // 全局慢放，两个演员一起慢
+//     other.setAnimSpeed(0.3);
+//     npc.perform("attack");
+//     stage.after(30, function () {
+//         npc.setAnimPaused(true);                         // 定格（clip 停住，转头/挥手叠层仍响应）
+//         other.setAnimPaused(true);
+//     });
+//     stage.after(50, function () {
+//         npc.setAnimPaused(false);
+//         other.setAnimPaused(false);
+//         npc.setAnimSpeed(1.0);                           // 记得恢复，否则后面整场戏都慢着
+//         other.setAnimSpeed(1.0);
+//     });
+// }
+//
 // 时间线示例：stage 每服务器 tick 推进一次（20 tick = 1 秒），脚本停用/重载时自动清空。
 // function interact(event) {
 //     var npc = event.getNpc();

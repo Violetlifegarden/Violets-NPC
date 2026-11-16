@@ -177,6 +177,8 @@ object GlbNpcAnimator {
         gameTick: Long,
         partialTick: Float,
         forced: GlbClipIntent? = null,
+        clockPaused: Boolean = false,
+        clockSpeed: Float = 1f,
     ): Boolean {
         if (clips.isEmpty()) return false
 
@@ -246,25 +248,29 @@ object GlbNpcAnimator {
         val animState = runtime.baseState ?: return false
         val playContext = NpcAnimationContext(entity, gameTick, partialTick)
 
-        // Single-clip rigs (e.g. Cubism's one walk cycle): idle resolves to the same walk clip as walk, so the
-        // restart block above never fires on a walk->idle transition and the clip would keep looping while
-        // standing still. Freeze it on idle and resume otherwise, matching what the player shim always did for a
-        // one-clip rig. Multi-clip rigs are unaffected — their idle row resolves to a real idle clip that
-        // applyLoopMode already set to loop, so the walk->idle clip *name* change hits the restart block and
-        // re-seeks normally.
-        if (previewClip == null && clips.size == 1) {
-            (animState as? SimpleAnimationState)?.paused = auto?.first?.id == "idle"
-        } else if (previewClip != null) {
-            // A preview must always advance, including on a single-clip rig whose clip idle had frozen. Speed and the
-            // syncClip seek only exist on the simple state, which is what a forced clip always uses.
-            val forcedState = animState as? SimpleAnimationState
-            if (forcedState != null && forced != null) {
-                forcedState.paused = false
-                forcedState.speed = forced.speed
+        // The staging clock arrives as parameters rather than a config read because this animator is shared with the
+        // player path, which has no GlbNpcConfig. The defaults (false / 1f) are the states SimpleAnimationState already
+        // starts in, and its setters no-op on an equal write, so an unpaused actor behaves exactly as before.
+        val simpleState = animState as? SimpleAnimationState
+        if (simpleState != null) {
+            if (previewClip != null && forced != null) {
+                // A forced clip must stay seekable even on a single-clip rig whose idle had frozen. Speed and the
+                // syncClip seek only exist on the simple state, which is what a forced clip always uses.
+                simpleState.paused = clockPaused
+                simpleState.speed = forced.speed * clockSpeed
                 if (runtime.clipEpochSeen != forced.epoch) {
                     runtime.clipEpochSeen = forced.epoch
-                    forcedState.seek(forced.phase * forcedState.duration)
+                    simpleState.seek(forced.phase * simpleState.duration)
                 }
+            } else {
+                // Single-clip rigs (e.g. Cubism's one walk cycle): idle resolves to the same walk clip as walk, so the
+                // restart block above never fires on a walk->idle transition and the clip would keep looping while
+                // standing still. Freeze it on idle and resume otherwise, matching what the player shim always did for
+                // a one-clip rig. Multi-clip rigs are unaffected — their idle row resolves to a real idle clip that
+                // applyLoopMode already set to loop, so the walk->idle clip *name* change hits the restart block and
+                // re-seeks normally.
+                simpleState.paused = clockPaused || (clips.size == 1 && auto?.first?.id == "idle")
+                simpleState.speed = clockSpeed
             }
         }
 
