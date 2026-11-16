@@ -9,6 +9,7 @@ import net.minecraft.world.entity.ai.goal.Goal
 import net.minecraft.world.entity.ai.goal.LeapAtTargetGoal
 import net.minecraft.world.entity.ai.goal.LookAtPlayerGoal
 import net.minecraft.world.entity.ai.goal.MeleeAttackGoal
+import net.minecraft.world.entity.ai.goal.RandomLookAroundGoal
 import net.minecraft.world.entity.ai.goal.RestrictSunGoal
 import net.minecraft.world.entity.ai.goal.WaterAvoidingRandomStrollGoal
 import net.minecraft.world.entity.ai.goal.target.NearestAttackableTargetGoal
@@ -154,9 +155,22 @@ class GlbSitGoal(private val npc: GlbNpc) : Goal() {
     }
 }
 
-/** Looks at nearby players only while [GlbNpcConfig.lookPlayer] is on (a self-gated wrapper over the vanilla goal). */
+/**
+ * Looks at nearby players only while [GlbNpcConfig.lookPlayer] is on and no script owns the orientation. Both idle
+ * look goals are gated on [GlbNpcBehavior.headClaimed]; before this they had no consumer at all, so a scripted
+ * `lookAt`/`face` was re-aimed by the idle goals on the very next tick.
+ */
 class GlbLookPlayerGoal(private val npc: GlbNpc) : LookAtPlayerGoal(npc, Player::class.java, 8.0f) {
-    override fun canUse(): Boolean = npc.config.lookPlayer && super.canUse()
+    override fun canUse(): Boolean = npc.config.lookPlayer && !npc.behavior.headClaimed && super.canUse()
+
+    override fun canContinueToUse(): Boolean = !npc.behavior.headClaimed && super.canContinueToUse()
+}
+
+/** The idle look-around goal, gated the same way so a claimed facing is not drifted away from. */
+class GlbRandomLookGoal(private val npc: GlbNpc) : RandomLookAroundGoal(npc) {
+    override fun canUse(): Boolean = !npc.behavior.headClaimed && super.canUse()
+
+    override fun canContinueToUse(): Boolean = !npc.behavior.headClaimed && super.canContinueToUse()
 }
 
 /**

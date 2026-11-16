@@ -1,5 +1,6 @@
 package com.huashanlunjian.glbrender.npc
 
+import net.minecraft.util.Mth
 import net.minecraft.world.entity.Entity
 import net.minecraft.world.phys.Vec3
 
@@ -47,6 +48,11 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
     private var lookPoint: Vec3? = null
     private var lookEntity: Entity? = null
 
+    private var facingTarget: Float? = null
+    private var facingEntity: Entity? = null
+    private var facingCurrent = 0f
+    private var facingStep = DEFAULT_FACE_STEP
+
     private var action: GlbAction? = null
     private var actionTicks = 0
     private var actionRooted = false
@@ -56,6 +62,18 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
 
     /** True while something keeps the head turned. Look intents are independent of the movement claim. */
     val lookClaimed: Boolean get() = lookPoint != null || lookEntity != null
+
+    /**
+     * True while a script owns the body's orientation. Independent of the movement claim, so an actor can hold a
+     * facing while walking (or stand and face the audience while the AI is released).
+     */
+    val facingClaimed: Boolean get() = facingTarget != null || facingEntity != null
+
+    /**
+     * True while a script owns where the actor points, head or body. The idle look goals read this and bow out:
+     * without it they re-aim the head every tick and a staged orientation never holds.
+     */
+    val headClaimed: Boolean get() = lookClaimed || facingClaimed
 
     /** The one-shot action currently playing, or null when the locomotion table owns the pose. */
     val currentAction: String? get() = action?.id
@@ -133,7 +151,7 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
         npc.navigation.stop()
     }
 
-    /** Hands locomotion and look back to the AI, and stops any performance still playing. */
+    /** Hands locomotion, look and facing back to the AI, and stops any performance still playing. */
     fun release() {
         clearAction()
         kind = MoveKind.AI
@@ -142,6 +160,7 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
         resetGoto()
         lookPoint = null
         lookEntity = null
+        clearFace()
         // Drop the leftover route so the first AI goal can pick its own without a half-finished leg.
         if (!npc.level().isClientSide) npc.navigation.stop()
     }
@@ -210,6 +229,66 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
         npc.lookControl.setLookAt(entity, LOOK_SPEED, LOOK_SPEED)
     }
 
+    // ---- Facing verbs (which way the body points) ----
+    // Vanilla drives yBodyRot from the direction of travel and never syncs it: only yRot/xRot/yHeadRot go over the
+    // wire. So a facing claim is re-applied here after the entity tick, and the resulting yaw rides GlbNpc's synced
+    // facing value so the client can apply it too. Writing the server field alone would leave every watching client
+    // showing the old orientation.
+
+    /** Turns the body to [yaw] degrees (vanilla convention: 0 = +Z, 90 = -X) over [turnTicks]; 0 snaps. */
+    fun face(yaw: Double, turnTicks: Int = DEFAULT_FACE_TICKS) {
+        if (npc.level().isClientSide || !yaw.isFinite()) return
+        beginFacing()
+        facingEntity = null
+        val target = Mth.wrapDegrees(yaw.toFloat())
+        facingTarget = target
+        facingStep = stepTo(target, turnTicks)
+    }
+
+    /** Turns the body toward the horizontal point ([x],[z]); yaw needs no height. */
+    fun facePoint(x: Double, z: Double, turnTicks: Int = DEFAULT_FACE_TICKS) {
+        if (npc.level().isClientSide || !x.isFinite() || !z.isFinite()) return
+        val yaw = yawTo(x, z) ?: return
+        face(yaw.toDouble(), turnTicks)
+    }
+
+    /** Keeps the body turned toward [entity], re-aiming as it moves, until it dies, another facing verb or [release]. */
+    fun faceEntity(entity: Entity, turnTicks: Int = DEFAULT_FACE_TICKS) {
+        if (npc.level().isClientSide || entity === npc || entity.level() !== npc.level()) return
+        beginFacing()
+        facingEntity = entity
+        val target = yawTo(entity.x, entity.z) ?: npc.yBodyRot
+        facingTarget = target
+        facingStep = stepTo(target, turnTicks)
+    }
+
+    /** Hands the body's orientation back to vanilla: direction of travel, then the head clamp. */
+    fun clearFace() {
+        facingTarget = null
+        facingEntity = null
+        if (!npc.level().isClientSide) npc.entityData.set(GlbNpc.DATA_FACING, Float.NaN)
+    }
+
+    /** Starts a turn from where the body actually is, so a second facing verb does not jump back to a stale yaw. */
+    private fun beginFacing() {
+        if (!facingClaimed) facingCurrent = npc.yBodyRot
+    }
+
+    private fun stepTo(target: Float, turnTicks: Int): Float {
+        val ticks = turnTicks.coerceIn(0, MAX_FACE_TICKS)
+        if (ticks == 0) return SNAP_FACE_STEP
+        val diff = kotlin.math.abs(Mth.degreesDifference(facingCurrent, target))
+        return (diff / ticks).coerceAtLeast(MIN_FACE_STEP)
+    }
+
+    /** Vanilla's yaw convention, the same one [net.minecraft.world.entity.ai.control.LookControl] aims with. */
+    private fun yawTo(x: Double, z: Double): Float? {
+        val dx = x - npc.x
+        val dz = z - npc.z
+        if (kotlin.math.abs(dx) < 1e-5 && kotlin.math.abs(dz) < 1e-5) return null
+        return (Math.atan2(dz, dx) * 180.0 / Math.PI - 90.0).toFloat()
+    }
+
     // ---- Per-tick application ----
 
     /**
@@ -221,6 +300,7 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
         tickAction()
         if (movementClaimed) maintainMovement()
         maintainLook()
+        if (facingClaimed) maintainFacing()
     }
 
     /**
@@ -325,6 +405,32 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
         npc.lookControl.setLookAt(point.x, point.y, point.z)
     }
 
+    /**
+     * Ramps the body toward the claimed yaw and writes it last, after vanilla's `tickHeadTurn` has already pulled
+     * `yBodyRot` toward the direction of travel. The synced value is what lets the client do the same; it only costs a
+     * packet while the yaw is actually changing, because SynchedEntityData ignores an equal write.
+     */
+    private fun maintainFacing() {
+        val entity = facingEntity
+        if (entity != null) {
+            if (entity.isRemoved || !entity.isAlive) {
+                clearFace()
+                return
+            }
+            yawTo(entity.x, entity.z)?.let { facingTarget = it }
+        }
+        val target = facingTarget ?: return
+        facingCurrent = rotateTowards(facingCurrent, target, facingStep)
+        npc.setYRot(facingCurrent)
+        npc.yBodyRot = facingCurrent
+        // With a look claim the head belongs to it; otherwise the whole actor faces the same way.
+        if (!lookClaimed) npc.setYHeadRot(facingCurrent)
+        npc.entityData.set(GlbNpc.DATA_FACING, facingCurrent)
+    }
+
+    private fun rotateTowards(current: Float, target: Float, maxStep: Float): Float =
+        current + Mth.degreesDifference(current, target).coerceIn(-maxStep, maxStep)
+
     companion object {
         /** Default arrival tolerance, shared with the script verb so both defaults stay one number. */
         const val ARRIVE_RADIUS = 1.5
@@ -351,5 +457,18 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
 
         /** Degrees per tick the look control may turn toward a claimed target. */
         private const val LOOK_SPEED = 30f
+
+        /** Default body turn length, shared with the script verb (10 ticks = half a second). */
+        const val DEFAULT_FACE_TICKS = 10
+        private const val MAX_FACE_TICKS = 200
+
+        /** A natural turn rate, used until a verb computes its own from the requested turn length. */
+        private const val DEFAULT_FACE_STEP = 12f
+
+        /** Keeps a very small requested turn from stalling at a step of zero. */
+        private const val MIN_FACE_STEP = 0.01f
+
+        /** Larger than any wrapped difference, so a 0-tick turn lands on the target in one tick. */
+        private const val SNAP_FACE_STEP = 360f
     }
 }

@@ -377,6 +377,7 @@ fun main() {
     // particular the optional arguments have to work every way — walkTo takes 3, 4 or 5, followPlayer 2 or 3 —
     // which is why they carry @JvmOverloads.
     val actionNpc = FakeNpc("Violet")
+    val partnerNpc = FakeNpc("Rival")
     val actions = GlbScriptHost(
         "actions.js",
         GlbScriptEngines.create(GlbScriptEngines.JAVASCRIPT) ?: error("Nashorn could not create an engine"),
@@ -393,6 +394,13 @@ fun main() {
                 npc.stopMoving();
                 npc.lookAt(0, 65, 10);
                 npc.lookAtPlayer(player);
+                npc.face(180);
+                npc.face(90, 20);
+                npc.facePoint(4, -3);
+                npc.faceActor(cast.named("Rival"), 15);
+                npc.facePlayer(player, 0);
+                npc.clearFace();
+                npc.say("yaw " + npc.getYaw());
                 npc.playClip("Wave");
                 npc.clearClip();
                 npc.playClip("Wave", "once");
@@ -425,6 +433,7 @@ fun main() {
             }
             """.trimIndent(),
         ),
+        mapOf("cast" to FakeCast(listOf(partnerNpc))),
     ) { demoLines += it }
     actions.fire("init", FakeInteractEvent(actionNpc, FakePlayer("Steve")))
     check(!actions.errored) { "action API script failed: $demoLines" }
@@ -437,6 +446,12 @@ fun main() {
             "stopMoving()",
             "lookAt(0.0,65.0,10.0)",
             "lookAtPlayer(Steve)",
+            "face(180.0,10)",
+            "face(90.0,20)",
+            "facePoint(4.0,-3.0,10)",
+            "faceActor(Rival,15)",
+            "facePlayer(Steve,0)",
+            "clearFace()",
             "playClip(Wave)",
             "clearClip()",
             "playClip(Wave,once)",
@@ -464,7 +479,7 @@ fun main() {
             "stopTimer(beat)",
         ),
     ) { "action API dispatch wrong: ${actionNpc.actions}" }
-    check(actionNpc.said == listOf("state walk 0", "action ok", "cancel ok", "move ok", "hp ok")) {
+    check(actionNpc.said == listOf("state walk 0", "yaw 90", "action ok", "cancel ok", "move ok", "hp ok")) {
         "health/movement getters wrong: ${actionNpc.said}"
     }
 
@@ -736,6 +751,32 @@ class FakeNpc(private val name: String) {
     fun lookAtPlayer(player: FakePlayer) {
         actions += "lookAtPlayer(${player.getName()})"
     }
+
+    @JvmOverloads
+    fun face(yaw: Double, turnTicks: Int = 10) {
+        actions += "face($yaw,$turnTicks)"
+    }
+
+    @JvmOverloads
+    fun facePoint(x: Double, z: Double, turnTicks: Int = 10) {
+        actions += "facePoint($x,$z,$turnTicks)"
+    }
+
+    @JvmOverloads
+    fun faceActor(actor: FakeNpc, turnTicks: Int = 10) {
+        actions += "faceActor(${actor.getDisplayName()},$turnTicks)"
+    }
+
+    @JvmOverloads
+    fun facePlayer(player: FakePlayer, turnTicks: Int = 10) {
+        actions += "facePlayer(${player.getName()},$turnTicks)"
+    }
+
+    fun clearFace() {
+        actions += "clearFace()"
+    }
+
+    fun getYaw(): Double = 90.0
 
     @JvmOverloads
     fun walkToPlayer(player: FakePlayer, speed: Double = 1.0) {

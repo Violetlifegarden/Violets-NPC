@@ -16,6 +16,7 @@ import net.minecraft.network.chat.Component
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
+import net.minecraft.util.Mth
 import net.minecraft.world.InteractionHand
 import net.minecraft.world.damagesource.DamageSource
 import net.minecraft.world.entity.player.Player
@@ -326,6 +327,47 @@ class GlbScriptNpc(@get:JvmSynthetic internal val npc: GlbNpc) {
     fun lookAtPlayer(player: GlbScriptPlayer) {
         npc.behavior.lookAt(player.entity)
     }
+
+    // ---- Facing (which way the body points) ----
+    // `lookAt` only turns the head; these turn the whole actor, which is what "two actors face each other" needs. The
+    // claim is independent of movement, so an actor can hold a facing while walking, and it lasts until clearFace(),
+    // another facing verb, or releaseMovement(). A look claim still wins for the head, so "body to the audience, head
+    // tracking the partner" is expressible by calling both.
+
+    /**
+     * Turns the body to [yaw] degrees over [turnTicks] (0 snaps, default 10 = half a second). Vanilla convention:
+     * 0 = south (+Z), 90 = west (-X), 180 = north, 270 = east — the same numbers [getYaw] reports.
+     */
+    @JvmOverloads
+    fun face(yaw: Double, turnTicks: Int = GlbNpcBehavior.DEFAULT_FACE_TICKS) {
+        npc.behavior.face(yaw, turnTicks)
+    }
+
+    /** Turns the body toward the horizontal point ([x],[z]); yaw needs no height. */
+    @JvmOverloads
+    fun facePoint(x: Double, z: Double, turnTicks: Int = GlbNpcBehavior.DEFAULT_FACE_TICKS) {
+        npc.behavior.facePoint(x, z, turnTicks)
+    }
+
+    /** Keeps the body turned toward [actor], re-aiming as it moves — the "face your scene partner" verb. */
+    @JvmOverloads
+    fun faceActor(actor: GlbScriptNpc, turnTicks: Int = GlbNpcBehavior.DEFAULT_FACE_TICKS) {
+        npc.behavior.faceEntity(actor.npc, turnTicks)
+    }
+
+    /** Keeps the body turned toward [player], re-aiming as they move. */
+    @JvmOverloads
+    fun facePlayer(player: GlbScriptPlayer, turnTicks: Int = GlbNpcBehavior.DEFAULT_FACE_TICKS) {
+        npc.behavior.faceEntity(player.entity, turnTicks)
+    }
+
+    /** Hands the body's orientation back to vanilla, which follows the direction of travel again. */
+    fun clearFace() {
+        npc.behavior.clearFace()
+    }
+
+    /** The body's current yaw in degrees wrapped to `-180..180` — what the model is actually facing. */
+    fun getYaw(): Double = Mth.wrapDegrees(npc.yBodyRot).toDouble()
 
     /** Moves the NPC immediately (server-side teleport, synced to clients) and drops any path it was walking. */
     fun teleport(x: Double, y: Double, z: Double) {

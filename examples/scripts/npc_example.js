@@ -11,6 +11,12 @@
 //                      动作：walkTo(x,y,z[,speed[,radius]]) / walkToPlayer(player[,speed]) / followPlayer(player[,speed])
 //                            stopMoving / releaseMovement / isMoving / lookAt(x,y,z) / lookAtPlayer(player)
 //                            getMoveState() / getMoveError()（走位状态与残差，见下方「移动类动作」说明）
+//                            朝向：face(yaw[,ticks]) / facePoint(x,z[,ticks]) / faceActor(other[,ticks])
+//                                  facePlayer(player[,ticks]) / clearFace() / getYaw()
+//                                  lookAt 只转头，face 转整个身体（「两个演员面对面」要用 face）。
+//                                  yaw 用原版约定：0=南(+Z)、90=西(-X)、180=北、270=东；ticks 是转身时长，0=瞬间。
+//                                  faceActor/facePlayer 会持续跟着对方转；朝向与移动互不干扰，可以边走边保持朝向。
+//                                  同时用了 lookAt 时头归 lookAt、身体归 face（身体朝观众、头追对手）。
 //                            attack(target[,range])（默认 3 格；原版近战路径，同阵营队友之间打不中）
 //                            teleport(x,y,z) / playClip(name[,mode]) / clearClip
 //                            片段名必须是模型里真实存在的 clip（不区分大小写）；写错会回退到自动状态机，
@@ -134,6 +140,20 @@ function interact(event) {
 //     // npc.teleport(0, 70, 0);
 //     // npc.stopMoving();
 //     // npc.releaseMovement();                              // 交还控制给 AI
+// }
+//
+// 朝向示例：两个演员先面对面，再一起转向观众。
+// function interact(event) {
+//     var npc = event.getNpc();
+//     var other = cast.named("1919810");
+//     if (other === null) return;
+//     npc.faceActor(other, 15);                              // 15 tick 内转向对方，之后持续跟着转
+//     other.faceActor(npc, 15);
+//     stage.after(60, function () {
+//         npc.face(0, 20);                                   // 一起转向南（观众方向），20 tick 转完
+//         other.face(0, 20);
+//     });
+//     stage.after(120, function () { npc.clearFace(); other.clearFace(); });
 // }
 //
 // 镜头示例（完整版见 camera_demo.js）：机位放在 NPC 侧前方，演员走开时镜头只转向、不跟着平移。

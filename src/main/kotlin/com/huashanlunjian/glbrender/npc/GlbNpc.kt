@@ -6,6 +6,8 @@ import net.minecraft.core.BlockPos
 import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.network.chat.Component
+import net.minecraft.network.syncher.EntityDataAccessor
+import net.minecraft.network.syncher.EntityDataSerializers
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.level.ServerPlayer
@@ -27,7 +29,6 @@ import net.minecraft.world.entity.PathfinderMob
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier
 import net.minecraft.world.entity.ai.attributes.Attributes
 import net.minecraft.world.entity.ai.goal.FloatGoal
-import net.minecraft.world.entity.ai.goal.RandomLookAroundGoal
 import net.minecraft.world.entity.ai.navigation.GroundPathNavigation
 import net.minecraft.world.entity.ai.navigation.PathNavigation
 import net.minecraft.world.entity.item.ItemEntity
@@ -129,6 +130,7 @@ class GlbNpc(type: EntityType<out PathfinderMob>, level: Level) : PathfinderMob(
         super.defineSynchedData(builder)
         GlbNpcConfig.defineSynchedData(builder)
         GlbNpcActions.defineSynchedData(builder)
+        builder.define(DATA_FACING, Float.NaN)
     }
 
     /** The one-shot action playing on this NPC ("" = none), synced for the renderer. Runtime-only, never in NBT. */
@@ -137,12 +139,25 @@ class GlbNpc(type: EntityType<out PathfinderMob>, level: Level) : PathfinderMob(
     /** Performance counter; a change means "restart this clip from the beginning", even for the same action id. */
     val actionEpoch: Int get() = entityData.get(GlbNpcActions.DATA_ACTION_EPOCH)
 
+    /**
+     * The body yaw a script has claimed, or NaN when vanilla owns the orientation. Vanilla never syncs `yBodyRot`
+     * (it recomputes it from the direction of travel on each side), so a claimed facing has to ride its own value.
+     */
+    val facingYaw: Float get() = entityData.get(DATA_FACING)
+
     override fun tick() {
         super.tick()
         if (level().isClientSide) {
             // Our dead NPC is never removed by the server (it respawns), so unlike vanilla the client would keep a
             // deathTime from the last death forever. Clear it once health is synced back up.
             if (deathTime > 0 && health > 0f) deathTime = 0
+            // Re-apply the claimed facing after vanilla's headTurn has pulled the body toward the travel direction.
+            // yHeadRot is left alone: it arrives through the normal head-rotation packet.
+            val facing = facingYaw
+            if (!facing.isNaN()) {
+                setYRot(facing)
+                yBodyRot = facing
+            }
             return
         }
         // The attributes are server-only and not restored from our synced mirrors on world load, so apply them once
@@ -359,7 +374,7 @@ class GlbNpc(type: EntityType<out PathfinderMob>, level: Level) : PathfinderMob(
         goalSelector.addGoal(9, GlbRestrictSunGoal(this))
         goalSelector.addGoal(10, GlbWanderGoal(this))
         goalSelector.addGoal(11, GlbLookPlayerGoal(this))
-        goalSelector.addGoal(12, RandomLookAroundGoal(this))
+        goalSelector.addGoal(12, GlbRandomLookGoal(this))
         // Target acquisition lives in the target selector; both goals only set getTarget() for the melee goals above.
         targetSelector.addGoal(1, GlbGuardTargetGoal(this))
         targetSelector.addGoal(2, GlbFactionTargetGoal(this))
@@ -723,6 +738,13 @@ class GlbNpc(type: EntityType<out PathfinderMob>, level: Level) : PathfinderMob(
             GlbNpcConfig.ensureAccessorsRegistered()
             GlbNpcActions.ensureAccessorsRegistered()
         }
+
+        /**
+         * Declared here rather than in a delegated object: this companion's initializer already runs at GlbNpc
+         * class-init, which is the timing defineId needs (see the init block above), so no ensure-call is required.
+         */
+        internal val DATA_FACING: EntityDataAccessor<Float> =
+            SynchedEntityData.defineId(GlbNpc::class.java, EntityDataSerializers.FLOAT)
 
         fun attributes(): AttributeSupplier.Builder =
             PathfinderMob.createMobAttributes()
