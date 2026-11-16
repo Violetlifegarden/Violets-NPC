@@ -20,6 +20,7 @@ import net.minecraft.util.Mth
 import net.minecraft.world.InteractionHand
 import net.minecraft.world.damagesource.DamageSource
 import net.minecraft.world.entity.player.Player
+import net.minecraft.world.phys.Vec3
 import net.neoforged.neoforge.network.PacketDistributor
 
 /**
@@ -258,13 +259,103 @@ class GlbScriptNpc(@get:JvmSynthetic internal val npc: GlbNpc) {
         walkTo(target.x, target.y, target.z, speed)
     }
 
+    /** Walks to wherever [actor] stands right now; [radius] is the arrival tolerance, as in [walkTo]. */
+    @JvmOverloads
+    fun walkToActor(
+        actor: GlbScriptNpc,
+        speed: Double = 1.0,
+        radius: Double = GlbNpcBehavior.ARRIVE_RADIUS,
+    ) {
+        val target = actor.npc
+        walkTo(target.x, target.y, target.z, speed, radius)
+    }
+
     /**
-     * Keeps closing in on [player], standing once within a few blocks, until another movement action or
+     * Walks a route of points, e.g. `npc.walkPath([[0,64,0],[5,64,0],[5,64,5]], 1.0, "loop")`. Each inner array is one
+     * `[x,y,z]` mark; the next leg starts as soon as the previous one ends, and `getMoveState()` only reports
+     * `"arrived"` once the whole route is done.
+     *
+     * [mode] is `"once"` (default), `"loop"` or `"pingpong"` (back-and-forth). A looping route never finishes, so end
+     * it with `stopMoving()` rather than waiting for arrival. Returns false for an empty route, a malformed point, or
+     * more than 64 points.
+     */
+    @JvmOverloads
+    fun walkPath(
+        points: Array<DoubleArray>,
+        speed: Double = 1.0,
+        mode: String = "once",
+        radius: Double = GlbNpcBehavior.ARRIVE_RADIUS,
+    ): Boolean {
+        if (npc.level().isClientSide || points.isEmpty() || points.size > MAX_PATH_POINTS) return false
+        val marks = ArrayList<Vec3>(points.size)
+        for (point in points) {
+            if (point.size < 3 || !point[0].isFinite() || !point[1].isFinite() || !point[2].isFinite()) return false
+            marks += Vec3(point[0], point[1], point[2])
+        }
+        val repeat = when (mode.trim().lowercase()) {
+            "loop" -> GlbNpcBehavior.PATH_LOOP
+            "pingpong", "ping-pong" -> GlbNpcBehavior.PATH_PINGPONG
+            else -> GlbNpcBehavior.PATH_ONCE
+        }
+        return npc.behavior.walkPath(marks, speed, repeat, radius)
+    }
+
+    /** Abandons the rest of the route and stands where the NPC is; the script still owns locomotion. */
+    fun stopPath() {
+        npc.behavior.hold()
+    }
+
+    /** Which mark of the current route is being walked (0-based), or -1 when no route is running. */
+    fun getPathIndex(): Int = npc.behavior.routeIndex
+
+    /**
+     * Walks [blocks] blocks along the direction the body currently faces — "step forward" without computing yaw
+     * trigonometry in the script. Uses the claimed facing when one is active.
+     */
+    @JvmOverloads
+    fun walkForward(blocks: Double, speed: Double = 1.0) {
+        if (!blocks.isFinite()) return
+        val yaw = Math.toRadians(npc.yBodyRot.toDouble())
+        walkTo(npc.x - Math.sin(yaw) * blocks, npc.y, npc.z + Math.cos(yaw) * blocks, speed)
+    }
+
+    /** Walks to a point offset from where the NPC stands now, e.g. `walkRelative(3, 0, 0)` for three blocks east. */
+    @JvmOverloads
+    fun walkRelative(
+        dx: Double,
+        dy: Double,
+        dz: Double,
+        speed: Double = 1.0,
+        radius: Double = GlbNpcBehavior.ARRIVE_RADIUS,
+    ) {
+        if (!dx.isFinite() || !dy.isFinite() || !dz.isFinite()) return
+        walkTo(npc.x + dx, npc.y + dy, npc.z + dz, speed, radius)
+    }
+
+    /**
+     * Makes the NPC jump once. Returns false when it is airborne or on the client. No clip is forced: the animation
+     * table already picks the airborne clip from the entity's own on-ground state.
+     */
+    fun jump(): Boolean = npc.behavior.jump()
+
+    /**
+     * Keeps closing in on [player], standing once within the follow distance, until another movement action or
      * `releaseMovement()`. Unlike [walkToPlayer] it follows a moving target instead of one snapshot position.
      */
     @JvmOverloads
     fun followPlayer(player: GlbScriptPlayer, speed: Double = 1.0) {
         npc.behavior.follow(player.entity, speed)
+    }
+
+    /** Keeps closing in on [actor] the same way [followPlayer] does a player — the "stay by your partner" verb. */
+    @JvmOverloads
+    fun followActor(actor: GlbScriptNpc, speed: Double = 1.0) {
+        npc.behavior.follow(actor.npc, speed)
+    }
+
+    /** How close a follow intent gets before standing, in blocks (default 3, clamped to 0.5..16). */
+    fun setFollowDistance(blocks: Double) {
+        npc.behavior.setFollowDistance(blocks)
     }
 
     /** Stops the current path and holds position; the NPC stays script-owned until `releaseMovement()`. */
@@ -522,6 +613,8 @@ class GlbScriptNpc(@get:JvmSynthetic internal val npc: GlbNpc) {
     private companion object {
         const val SAY_RANGE_SQR = 16.0 * 16.0
         const val MAX_TIMER_ID = 64
+        /** Bounds a route so a script cannot hand the behavior seam an unbounded list of marks. */
+        const val MAX_PATH_POINTS = 64
         const val OPAQUE_ALPHA = 0xFF000000.toInt()
         const val DEFAULT_ATTACK_RANGE = 3.0
         const val MIN_ATTACK_RANGE = 0.5

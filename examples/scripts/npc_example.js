@@ -9,6 +9,11 @@
 //   timer(event)    定时器到点时（id 见 event.getId()）
 // event.getNpc()    -> getUuid / getDisplayName / isAlive / getHealth / getMaxHealth / getX / getY / getZ / say(text)
 //                      动作：walkTo(x,y,z[,speed[,radius]]) / walkToPlayer(player[,speed]) / followPlayer(player[,speed])
+//                            walkToActor(other[,speed[,radius]]) / followActor(other[,speed]) / setFollowDistance(格)
+//                            walkPath([[x,y,z],…][,speed[,mode[,radius]]]) 多点路线，mode = once/loop/pingpong
+//                            stopPath() 放弃剩余路线就地站住 / getPathIndex() 当前走到第几个点（无路线 = -1）
+//                            walkForward(格[,speed]) 沿身体朝向前进 / walkRelative(dx,dy,dz[,speed[,radius]]) 相对位移
+//                            jump() 真跳一下（空中动画自动选，不用 perform("jump")；离地时返回 false）
 //                            stopMoving / releaseMovement / isMoving / lookAt(x,y,z) / lookAtPlayer(player)
 //                            getMoveState() / getMoveError()（走位状态与残差，见下方「移动类动作」说明）
 //                            朝向：face(yaw[,ticks]) / facePoint(x,z[,ticks]) / faceActor(other[,ticks])
@@ -62,7 +67,10 @@
 //   npc.walkTo(x, y, z, 1.0, 0.3);
 //   stage.until(function () { var s = npc.getMoveState(); return s === "arrived" || s === "blocked"; },
 //               function () { npc.perform("bow"); }, 100, function () { npc.say("走位超时"); });
-// followPlayer 会持续跟着玩家（约 3 格内停下），玩家离开/死亡后原地待命，直到换动作或 releaseMovement。
+// walkPath 是同一套机制的多点版：每段到位自动接下一段，getMoveState() 只在整条路线走完时才报 arrived。
+//   loop / pingpong 永不结束，所以别等 arrived，用 stopPath() 或 stopMoving() 收场。
+//   某一段找不到路会报 blocked 并放弃整条路线，不会一直重试。
+// followPlayer 会持续跟着玩家（约 3 格内停下，可用 setFollowDistance 改），玩家离开/死亡后原地待命。
 // isMoving 反映是否还有目的地（腿已结束或 stopMoving 后为 false）。
 // 定时器只在运行期存在（不存档），脚本被修改/停用、NPC 死亡、/glbrender script reload 时都会清空。
 // 全部动作只在服务端执行（位置/朝向/动作都会同步给客户端）。
@@ -140,6 +148,24 @@ function interact(event) {
 //     // npc.teleport(0, 70, 0);
 //     // npc.stopMoving();
 //     // npc.releaseMovement();                              // 交还控制给 AI
+// }
+//
+// 巡逻示例：三个标记点来回走，玩家靠近就停下打招呼，走开继续巡逻。
+// var patrol = [[0, 64, 0], [6, 64, 0], [6, 64, 6]];
+// function init(event) {
+//     event.getNpc().walkPath(patrol, 1.0, "pingpong", 0.4);
+// }
+// function tick(event) {
+//     var npc = event.getNpc();
+//     var near = npc.nearbyPlayers(4);
+//     if (near.length > 0 && npc.getMoveState() !== "hold") {
+//         npc.stopPath();                                  // 就地站住，脚本仍持有移动权
+//         npc.facePlayer(near[0], 10);
+//         npc.bubble("你好。", 40);
+//     } else if (near.length === 0 && npc.getMoveState() === "hold") {
+//         npc.clearFace();
+//         npc.walkPath(patrol, 1.0, "pingpong", 0.4);      // 重新起一条路线
+//     }
 // }
 //
 // 朝向示例：两个演员先面对面，再一起转向观众。

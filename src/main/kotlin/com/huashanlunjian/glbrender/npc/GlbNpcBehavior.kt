@@ -45,6 +45,15 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
     private var gotoRetries = 0
     private var blocked = false
 
+    private var route: List<Vec3> = emptyList()
+    private var routeCursor = 0
+    private var routeMode = PATH_ONCE
+    private var routeSpeed = 1.0
+    private var routeRadius = ARRIVE_RADIUS
+    private var routeForward = true
+
+    private var followStopSqr = FOLLOW_STOP_SQR
+
     private var lookPoint: Vec3? = null
     private var lookEntity: Entity? = null
 
@@ -99,13 +108,16 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
     var arriveError: Double = 0.0
         private set
 
+    /** Which point of a [walkPath] route is being walked, or -1 when no route is running. */
+    val routeIndex: Int get() = if (route.isEmpty()) -1 else routeCursor
+
     /** True while a claimed intent still has somewhere to go (holding, or an ended leg, reads as false). */
     val isMoving: Boolean
         get() = when (moveState) {
             MoveState.WALK -> true
             MoveState.FOLLOW -> {
                 val entity = followTarget
-                entity != null && !entity.isRemoved && npc.distanceToSqr(entity) > FOLLOW_STOP_SQR
+                entity != null && !entity.isRemoved && npc.distanceToSqr(entity) > followStopSqr
             }
             else -> false
         }
@@ -120,14 +132,58 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
      */
     fun moveTo(x: Double, y: Double, z: Double, speed: Double = 1.0, radius: Double = ARRIVE_RADIUS) {
         if (npc.level().isClientSide || !x.isFinite() || !y.isFinite() || !z.isFinite()) return
+        clearRoute()
+        startLeg(Vec3(x, y, z), speed, radius)
+    }
+
+    /**
+     * Walks a multi-point route, starting the next leg as each one ends. [mode] is [PATH_ONCE], [PATH_LOOP] or
+     * [PATH_PINGPONG]. A looping route never ends, so it never reports [MoveState.ARRIVED] — end it with [hold].
+     * Returns false for an empty route or on the client.
+     */
+    fun walkPath(
+        points: List<Vec3>,
+        speed: Double = 1.0,
+        mode: Int = PATH_ONCE,
+        radius: Double = ARRIVE_RADIUS,
+    ): Boolean {
+        if (npc.level().isClientSide || points.isEmpty()) return false
+        route = points.toList()
+        routeCursor = 0
+        routeMode = mode
+        routeSpeed = speed.coerceIn(MIN_SPEED, MAX_SPEED)
+        routeRadius = if (radius.isFinite()) radius.coerceIn(MIN_ARRIVE_RADIUS, MAX_ARRIVE_RADIUS) else ARRIVE_RADIUS
+        routeForward = true
+        startLeg(route[0], routeSpeed, routeRadius)
+        return true
+    }
+
+    /**
+     * Makes the NPC jump once through the vanilla jump control. Does not force a clip: the animation table already
+     * selects the airborne row from `onGround`, so forcing one here would suppress it.
+     */
+    fun jump(): Boolean {
+        if (npc.level().isClientSide || !npc.onGround()) return false
+        npc.jumpControl.jump()
+        return true
+    }
+
+    /** How close a follow intent gets before standing, in blocks. Applies to the current and later follows. */
+    fun setFollowDistance(blocks: Double) {
+        if (npc.level().isClientSide || !blocks.isFinite()) return
+        val d = blocks.coerceIn(MIN_FOLLOW_STOP, MAX_FOLLOW_STOP)
+        followStopSqr = d * d
+    }
+
+    private fun startLeg(point: Vec3, speed: Double, radius: Double) {
         kind = MoveKind.GOTO
-        target = Vec3(x, y, z)
+        target = point
         followTarget = null
         this.speed = speed.coerceIn(MIN_SPEED, MAX_SPEED)
         val r = if (radius.isFinite()) radius.coerceIn(MIN_ARRIVE_RADIUS, MAX_ARRIVE_RADIUS) else ARRIVE_RADIUS
         arriveSqr = r * r
         resetGoto()
-        pathIssued = npc.navigation.moveTo(x, y, z, this.speed) != null
+        pathIssued = npc.navigation.moveTo(point.x, point.y, point.z, this.speed) != null
     }
 
     /** Keeps closing in on [entity], standing still once inside the stop distance, until [release] or another verb. */
@@ -137,6 +193,7 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
         followTarget = entity
         target = null
         this.speed = speed.coerceIn(MIN_SPEED, MAX_SPEED)
+        clearRoute()
         resetGoto()
         npc.navigation.moveTo(entity, this.speed)
     }
@@ -147,6 +204,7 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
         kind = MoveKind.HOLD
         target = null
         followTarget = null
+        clearRoute()
         resetGoto()
         npc.navigation.stop()
     }
@@ -157,6 +215,7 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
         kind = MoveKind.AI
         target = null
         followTarget = null
+        clearRoute()
         resetGoto()
         lookPoint = null
         lookEntity = null
@@ -355,6 +414,8 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
                 blocked = true
                 arriveError = Math.sqrt(npc.distanceToSqr(target))
                 this.target = null
+                // A route cannot continue past a point it has no path to.
+                clearRoute()
             } else {
                 repathCooldown = GOTO_REPATH_RETRY
             }
@@ -371,6 +432,43 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
         pathIssued = false
         gotoRetries = 0
         if (npc.navigation.isInProgress) npc.navigation.stop()
+        advanceRoute()
+    }
+
+    // ---- Multi-point routes ----
+    // A route is just a queue of legs over the same GOTO machinery, so each leg keeps its own arrival/blocked ending
+    // and `moveState` only reports ARRIVED once the whole route is done — which is what a scene waits on.
+
+    private fun clearRoute() {
+        route = emptyList()
+        routeCursor = 0
+        routeForward = true
+    }
+
+    private fun advanceRoute() {
+        if (route.isEmpty()) return
+        val next = nextRouteIndex()
+        if (next < 0) {
+            clearRoute()
+            return
+        }
+        routeCursor = next
+        startLeg(route[next], routeSpeed, routeRadius)
+    }
+
+    private fun nextRouteIndex(): Int {
+        val size = route.size
+        if (size <= 1) return -1
+        return when (routeMode) {
+            PATH_LOOP -> (routeCursor + 1) % size
+            PATH_PINGPONG ->
+                if (routeForward) {
+                    if (routeCursor + 1 < size) routeCursor + 1 else { routeForward = false; routeCursor - 1 }
+                } else {
+                    if (routeCursor - 1 >= 0) routeCursor - 1 else { routeForward = true; routeCursor + 1 }
+                }
+            else -> if (routeCursor + 1 < size) routeCursor + 1 else -1
+        }
     }
 
     private fun maintainFollow() {
@@ -381,7 +479,7 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
             npc.navigation.stop()
             return
         }
-        if (npc.distanceToSqr(entity) <= FOLLOW_STOP_SQR) {
+        if (npc.distanceToSqr(entity) <= followStopSqr) {
             if (npc.navigation.isInProgress) npc.navigation.stop()
             return
         }
@@ -461,6 +559,15 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
         /** Default body turn length, shared with the script verb (10 ticks = half a second). */
         const val DEFAULT_FACE_TICKS = 10
         private const val MAX_FACE_TICKS = 200
+
+        /** Route repeat modes, mirroring CustomNPC's moving-pattern vocabulary (walk once / loop / back-and-forth). */
+        const val PATH_ONCE = 0
+        const val PATH_LOOP = 1
+        const val PATH_PINGPONG = 2
+
+        /** Follow stand-off distance limits: closer than this clips into the target, further is not "following". */
+        private const val MIN_FOLLOW_STOP = 0.5
+        private const val MAX_FOLLOW_STOP = 16.0
 
         /** A natural turn rate, used until a verb computes its own from the requested turn length. */
         private const val DEFAULT_FACE_STEP = 12f

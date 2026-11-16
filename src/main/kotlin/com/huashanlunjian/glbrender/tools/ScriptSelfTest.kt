@@ -401,6 +401,16 @@ fun main() {
                 npc.facePlayer(player, 0);
                 npc.clearFace();
                 npc.say("yaw " + npc.getYaw());
+                npc.walkToActor(cast.named("Rival"), 1.2, 0.5);
+                npc.walkPath([[0,64,0],[5,64,0],[5,64,5]]);
+                npc.walkPath([[1,64,1],[2,64,2]], 1.5, "pingpong", 0.4);
+                npc.say("path " + npc.getPathIndex());
+                npc.stopPath();
+                npc.walkForward(3);
+                npc.walkRelative(2, 0, -1, 1.0, 0.5);
+                npc.jump();
+                npc.followActor(cast.named("Rival"), 0.8);
+                npc.setFollowDistance(2);
                 npc.playClip("Wave");
                 npc.clearClip();
                 npc.playClip("Wave", "once");
@@ -452,6 +462,15 @@ fun main() {
             "faceActor(Rival,15)",
             "facePlayer(Steve,0)",
             "clearFace()",
+            "walkToActor(Rival,1.2,0.5)",
+            "walkPath(0.0,64.0,0.0;5.0,64.0,0.0;5.0,64.0,5.0,1.0,once,1.5)",
+            "walkPath(1.0,64.0,1.0;2.0,64.0,2.0,1.5,pingpong,0.4)",
+            "stopPath()",
+            "walkForward(3.0,1.0)",
+            "walkRelative(2.0,0.0,-1.0,1.0,0.5)",
+            "jump()",
+            "followActor(Rival,0.8)",
+            "setFollowDistance(2.0)",
             "playClip(Wave)",
             "clearClip()",
             "playClip(Wave,once)",
@@ -479,9 +498,9 @@ fun main() {
             "stopTimer(beat)",
         ),
     ) { "action API dispatch wrong: ${actionNpc.actions}" }
-    check(actionNpc.said == listOf("state walk 0", "yaw 90", "action ok", "cancel ok", "move ok", "hp ok")) {
-        "health/movement getters wrong: ${actionNpc.said}"
-    }
+    check(
+        actionNpc.said == listOf("state walk 0", "yaw 90", "path 0", "action ok", "cancel ok", "move ok", "hp ok"),
+    ) { "health/movement getters wrong: ${actionNpc.said}" }
 
     // Perception API: branches read the world through getters, and the nearby queries come back as JS-indexable
     // arrays (Java arrays, not java.util.List — Nashorn gives those `.length` and `[i]` with no conversion step).
@@ -781,6 +800,59 @@ class FakeNpc(private val name: String) {
     @JvmOverloads
     fun walkToPlayer(player: FakePlayer, speed: Double = 1.0) {
         actions += "walkToPlayer(${player.getName()})"
+    }
+
+    @JvmOverloads
+    fun walkToActor(actor: FakeNpc, speed: Double = 1.0, radius: Double = 1.5) {
+        actions += "walkToActor(${actor.getDisplayName()},$speed,$radius)"
+    }
+
+    /** Takes the same shape the real verb does, so this also proves Nashorn converts a nested JS array to double[][]. */
+    @JvmOverloads
+    fun walkPath(
+        points: Array<DoubleArray>,
+        speed: Double = 1.0,
+        mode: String = "once",
+        radius: Double = 1.5,
+    ): Boolean {
+        actions += "walkPath(" + points.joinToString(";") { it.joinToString(",") } + ",$speed,$mode,$radius)"
+        if (points.isEmpty()) return false
+        moveState = "walk"
+        moveError = 0.0
+        moveTicks = 3
+        return true
+    }
+
+    fun stopPath() {
+        actions += "stopPath()"
+        moveState = "hold"
+    }
+
+    fun getPathIndex(): Int = 0
+
+    @JvmOverloads
+    fun walkForward(blocks: Double, speed: Double = 1.0) {
+        actions += "walkForward($blocks,$speed)"
+    }
+
+    @JvmOverloads
+    fun walkRelative(dx: Double, dy: Double, dz: Double, speed: Double = 1.0, radius: Double = 1.5) {
+        actions += "walkRelative($dx,$dy,$dz,$speed,$radius)"
+    }
+
+    fun jump(): Boolean {
+        actions += "jump()"
+        return true
+    }
+
+    @JvmOverloads
+    fun followActor(actor: FakeNpc, speed: Double = 1.0) {
+        actions += "followActor(${actor.getDisplayName()},$speed)"
+        moveState = "follow"
+    }
+
+    fun setFollowDistance(blocks: Double) {
+        actions += "setFollowDistance($blocks)"
     }
 
     private var currentAction = ""
