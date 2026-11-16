@@ -14,12 +14,22 @@ import net.minecraft.world.phys.Vec3
  * [follow] keeps it until the target is lost or [release] is called, and [hold] stays claimed too. A staged scene must
  * not be taken over by wander/combat the moment it stops walking; [release] is the single hand-back.
  *
+ * The claim persisting is not the same as the leg still running: [moveState] separates walking from the two ways a leg
+ * can end, so a script can wait for the end and then cue the next beat instead of guessing how long a walk takes.
+ *
  * One-shot actions ([perform]) are the exception to that persistence: they carry their own length and hand back
  * automatically when it runs out, because a performance that never ends is a frozen NPC.
  *
  * Server-side only, not thread-safe: scripts, goals and [tick] all run on the server thread.
  */
 class GlbNpcBehavior(private val npc: GlbNpc) {
+
+    /**
+     * What locomotion is doing, as one readable value. A scripted leg has two distinct endings — [ARRIVED] (the route
+     * ran out, we are as close as pathfinding gets) and [BLOCKED] (no route could be found at all) — because a scene
+     * must be able to continue on either instead of waiting forever for a destination it can never reach.
+     */
+    enum class MoveState { AI, HOLD, WALK, ARRIVED, BLOCKED, FOLLOW }
 
     private enum class MoveKind { AI, HOLD, GOTO, FOLLOW }
 
@@ -28,6 +38,11 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
     private var followTarget: Entity? = null
     private var speed = 1.0
     private var repathCooldown = 0
+
+    private var arriveSqr = ARRIVE_RADIUS * ARRIVE_RADIUS
+    private var pathIssued = false
+    private var gotoRetries = 0
+    private var blocked = false
 
     private var lookPoint: Vec3? = null
     private var lookEntity: Entity? = null
@@ -45,11 +60,32 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
     /** The one-shot action currently playing, or null when the locomotion table owns the pose. */
     val currentAction: String? get() = action?.id
 
-    /** True while a claimed intent still has somewhere to go (holding, or an arrived leg, reads as false). */
-    val isMoving: Boolean
+    /** Where locomotion stands right now; the value a script waits on with `stage.until`. */
+    val moveState: MoveState
         get() = when (kind) {
-            MoveKind.GOTO -> target != null
-            MoveKind.FOLLOW -> {
+            MoveKind.AI -> MoveState.AI
+            MoveKind.HOLD -> MoveState.HOLD
+            MoveKind.FOLLOW -> MoveState.FOLLOW
+            MoveKind.GOTO -> when {
+                blocked -> MoveState.BLOCKED
+                target != null -> MoveState.WALK
+                else -> MoveState.ARRIVED
+            }
+        }
+
+    /**
+     * Blocks still between the NPC and the last leg's requested point when that leg ended. Pathfinding stops at a node
+     * centre, so a tight [moveTo] radius is a request rather than a guarantee; this is how a script tells a clean mark
+     * from one it should correct with a teleport.
+     */
+    var arriveError: Double = 0.0
+        private set
+
+    /** True while a claimed intent still has somewhere to go (holding, or an ended leg, reads as false). */
+    val isMoving: Boolean
+        get() = when (moveState) {
+            MoveState.WALK -> true
+            MoveState.FOLLOW -> {
                 val entity = followTarget
                 entity != null && !entity.isRemoved && npc.distanceToSqr(entity) > FOLLOW_STOP_SQR
             }
@@ -58,15 +94,22 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
 
     // ---- Movement verbs ----
 
-    /** Walks to a point and then holds it. Issued once per leg; the claim survives arrival. */
-    fun moveTo(x: Double, y: Double, z: Double, speed: Double = 1.0) {
+    /**
+     * Walks to a point and then holds it. Issued once per leg; the claim survives arrival.
+     *
+     * [radius] is how close counts as arrived — the leg also ends when the route runs out, so a small radius asks
+     * pathfinding for a tighter mark instead of promising one (read [arriveError] for what it actually achieved).
+     */
+    fun moveTo(x: Double, y: Double, z: Double, speed: Double = 1.0, radius: Double = ARRIVE_RADIUS) {
         if (npc.level().isClientSide || !x.isFinite() || !y.isFinite() || !z.isFinite()) return
         kind = MoveKind.GOTO
         target = Vec3(x, y, z)
         followTarget = null
         this.speed = speed.coerceIn(MIN_SPEED, MAX_SPEED)
-        repathCooldown = 0
-        npc.navigation.moveTo(x, y, z, this.speed)
+        val r = if (radius.isFinite()) radius.coerceIn(MIN_ARRIVE_RADIUS, MAX_ARRIVE_RADIUS) else ARRIVE_RADIUS
+        arriveSqr = r * r
+        resetGoto()
+        pathIssued = npc.navigation.moveTo(x, y, z, this.speed) != null
     }
 
     /** Keeps closing in on [entity], standing still once inside the stop distance, until [release] or another verb. */
@@ -76,7 +119,7 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
         followTarget = entity
         target = null
         this.speed = speed.coerceIn(MIN_SPEED, MAX_SPEED)
-        repathCooldown = 0
+        resetGoto()
         npc.navigation.moveTo(entity, this.speed)
     }
 
@@ -86,7 +129,7 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
         kind = MoveKind.HOLD
         target = null
         followTarget = null
-        repathCooldown = 0
+        resetGoto()
         npc.navigation.stop()
     }
 
@@ -96,11 +139,19 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
         kind = MoveKind.AI
         target = null
         followTarget = null
-        repathCooldown = 0
+        resetGoto()
         lookPoint = null
         lookEntity = null
         // Drop the leftover route so the first AI goal can pick its own without a half-finished leg.
         if (!npc.level().isClientSide) npc.navigation.stop()
+    }
+
+    private fun resetGoto() {
+        repathCooldown = 0
+        pathIssued = false
+        gotoRetries = 0
+        blocked = false
+        arriveError = 0.0
     }
 
     // ---- One-shot actions ----
@@ -116,11 +167,7 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
         val resolved = GlbNpcActions.resolve(raw) ?: return false
         if (resolved.roots) {
             actionRooted = true
-            kind = MoveKind.HOLD
-            target = null
-            followTarget = null
-            repathCooldown = 0
-            npc.navigation.stop()
+            hold()
         }
         // A non-rooted follow-up keeps an existing hold: chaining dance -> attack must not let wander walk the NPC
         // away mid-sequence. The hold ends when the chain does (or on cancelAction/release).
@@ -200,20 +247,50 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
         }
     }
 
+    /**
+     * A leg ends on whichever comes first: the NPC is inside the requested radius, or the route it was given ran out.
+     * The second case is what makes a leg terminate at all — pathfinding stops at a node centre, so a tight radius can
+     * be unreachable even on flat ground, and re-issuing the same route forever would leave the scene waiting.
+     */
     private fun maintainGoto() {
         val target = target ?: return
         if (repathCooldown > 0) {
             repathCooldown--
             return
         }
-        if (npc.distanceToSqr(target) <= ARRIVE_SQR) {
-            this.target = null
+        if (npc.distanceToSqr(target) <= arriveSqr) {
+            finishGoto(target)
             return
         }
         if (npc.navigation.isInProgress) return
-        npc.navigation.moveTo(target.x, target.y, target.z, speed)
-        // Unreachable target: do not recompute a failing path every tick.
-        if (!npc.navigation.isInProgress) repathCooldown = GOTO_REPATH_RETRY
+        if (pathIssued) {
+            finishGoto(target)
+            return
+        }
+        val path = npc.navigation.moveTo(target.x, target.y, target.z, speed)
+        if (path == null) {
+            // No route at all. Retry a few times (a chunk may still be loading), then give up loudly rather than
+            // recomputing a failing path every tick for the rest of the scene.
+            if (++gotoRetries >= MAX_GOTO_RETRIES) {
+                blocked = true
+                arriveError = Math.sqrt(npc.distanceToSqr(target))
+                this.target = null
+            } else {
+                repathCooldown = GOTO_REPATH_RETRY
+            }
+            return
+        }
+        pathIssued = true
+        // A route that is already done means the NPC is standing on the destination node.
+        if (npc.navigation.isDone) finishGoto(target)
+    }
+
+    private fun finishGoto(target: Vec3) {
+        arriveError = Math.sqrt(npc.distanceToSqr(target))
+        this.target = null
+        pathIssued = false
+        gotoRetries = 0
+        if (npc.navigation.isInProgress) npc.navigation.stop()
     }
 
     private fun maintainFollow() {
@@ -248,20 +325,31 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
         npc.lookControl.setLookAt(point.x, point.y, point.z)
     }
 
-    private companion object {
-        /** Vanilla mobs path at ~1.0; anything above this is a scene shortcut, not a walk. */
-        const val MIN_SPEED = 0.05
-        const val MAX_SPEED = 5.0
+    companion object {
+        /** Default arrival tolerance, shared with the script verb so both defaults stay one number. */
+        const val ARRIVE_RADIUS = 1.5
 
-        /** A scripted walk counts as arrived within 1.5 blocks of the requested point. */
-        const val ARRIVE_SQR = 1.5 * 1.5
+        /** Vanilla mobs path at ~1.0; anything above this is a scene shortcut, not a walk. */
+        private const val MIN_SPEED = 0.05
+        private const val MAX_SPEED = 5.0
+
+        /** A radius below this is finer than a path node; above it, "arrived" stops meaning anything. */
+        private const val MIN_ARRIVE_RADIUS = 0.1
+        private const val MAX_ARRIVE_RADIUS = 8.0
+
         /** Ticks between attempts when a target has no path (no pathfinding every tick). */
-        const val GOTO_REPATH_RETRY = 20
+        private const val GOTO_REPATH_RETRY = 20
+
+        /** Failed route computations before the leg reports BLOCKED instead of retrying for the whole scene. */
+        private const val MAX_GOTO_RETRIES = 3
+
         /** Follow re-paths at this cadence while out of range. */
-        const val FOLLOW_REPATH_RETRY = 10
+        private const val FOLLOW_REPATH_RETRY = 10
+
         /** Follow stands once inside three blocks, matching the AI follow goal. */
-        const val FOLLOW_STOP_SQR = 3.0 * 3.0
+        private const val FOLLOW_STOP_SQR = 3.0 * 3.0
+
         /** Degrees per tick the look control may turn toward a claimed target. */
-        const val LOOK_SPEED = 30f
+        private const val LOOK_SPEED = 30f
     }
 }

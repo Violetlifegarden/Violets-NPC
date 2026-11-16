@@ -2,6 +2,7 @@ package com.huashanlunjian.glbrender.npc.script
 
 import com.huashanlunjian.glbrender.npc.GlbNpc
 import com.huashanlunjian.glbrender.npc.GlbNpcAdvanced
+import com.huashanlunjian.glbrender.npc.GlbNpcBehavior
 import com.huashanlunjian.glbrender.npc.GlbNpcConfig
 import com.huashanlunjian.glbrender.npc.net.ScriptCameraLensPacket
 import com.huashanlunjian.glbrender.npc.net.ScriptCameraPacket
@@ -231,10 +232,22 @@ class GlbScriptNpc(@get:JvmSynthetic internal val npc: GlbNpc) {
     // AI's wander/follow/combat until `releaseMovement()`, so a staged scene is not interrupted. `walkTo` only needs
     // one call per leg; `followPlayer` keeps tracking until released or the player leaves.
 
-    /** Walks to the point at [speed] (vanilla path speed, 1.0 ≈ walk), then stands there. AI movement pauses. */
+    /**
+     * Walks to the point at [speed] (vanilla path speed, 1.0 ≈ walk), then stands there. AI movement pauses.
+     *
+     * [radius] is how close counts as arrived (default 1.5 blocks; pass e.g. 0.3 for a tight stage mark). The leg also
+     * ends when the route runs out, because pathfinding stops at a block centre — read [getMoveError] for the residual
+     * and [getMoveState] for which ending happened. Wait for it with `stage.until`, do not guess a tick count.
+     */
     @JvmOverloads
-    fun walkTo(x: Double, y: Double, z: Double, speed: Double = 1.0) {
-        npc.behavior.moveTo(x, y, z, speed)
+    fun walkTo(
+        x: Double,
+        y: Double,
+        z: Double,
+        speed: Double = 1.0,
+        radius: Double = GlbNpcBehavior.ARRIVE_RADIUS,
+    ) {
+        npc.behavior.moveTo(x, y, z, speed, radius)
     }
 
     /** Walks to wherever [player] stands right now — the common scene case without plumbing coordinates by hand. */
@@ -263,8 +276,25 @@ class GlbScriptNpc(@get:JvmSynthetic internal val npc: GlbNpc) {
         npc.behavior.release()
     }
 
-    /** True while the NPC still has a destination to walk/follow to; holding or an arrived leg reads false. */
+    /** True while the NPC still has a destination to walk/follow to; holding or an ended leg reads false. */
     fun isMoving(): Boolean = npc.behavior.isMoving
+
+    /**
+     * What locomotion is doing: `"ai"` (no script claim), `"hold"` (standing, script-owned), `"walk"` (a leg is still
+     * running), `"arrived"` (the leg ended at the mark), `"blocked"` (no route could be found), `"follow"`.
+     *
+     * Both `"arrived"` and `"blocked"` mean the leg is over, so a scene waits on either and then cues the next beat:
+     * `stage.until(function () { var s = npc.getMoveState(); return s == "arrived" || s == "blocked"; }, next)`.
+     * The value stays until the next movement verb, so it is safe to read one tick late.
+     */
+    fun getMoveState(): String = npc.behavior.moveState.name.lowercase()
+
+    /**
+     * Blocks still between the NPC and the last leg's requested point when that leg ended (0 while it is running).
+     * Pathfinding stops at a block centre, so a tight [walkTo] radius is a request, not a promise; a script that needs
+     * an exact mark can check this and [teleport] the residual.
+     */
+    fun getMoveError(): Double = npc.behavior.arriveError
 
     /**
      * Strikes [target] once with this NPC's melee strength (`Stats - Melee`, the ATTACK_DAMAGE attribute) when it is

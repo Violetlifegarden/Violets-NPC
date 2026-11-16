@@ -8,8 +8,9 @@
 //   death(event)    死亡时（此时还能说话/动作；死亡会清掉本 NPC 的定时器）
 //   timer(event)    定时器到点时（id 见 event.getId()）
 // event.getNpc()    -> getUuid / getDisplayName / isAlive / getHealth / getMaxHealth / getX / getY / getZ / say(text)
-//                      动作：walkTo(x,y,z[,speed]) / walkToPlayer(player[,speed]) / followPlayer(player[,speed])
+//                      动作：walkTo(x,y,z[,speed[,radius]]) / walkToPlayer(player[,speed]) / followPlayer(player[,speed])
 //                            stopMoving / releaseMovement / isMoving / lookAt(x,y,z) / lookAtPlayer(player)
+//                            getMoveState() / getMoveError()（走位状态与残差，见下方「移动类动作」说明）
 //                            attack(target[,range])（默认 3 格；原版近战路径，同阵营队友之间打不中）
 //                            teleport(x,y,z) / playClip(name[,mode]) / clearClip
 //                            片段名必须是模型里真实存在的 clip（不区分大小写）；写错会回退到自动状态机，
@@ -45,26 +46,38 @@
 // timer 事件：getId()
 //
 // 移动类动作由脚本接管：AI 的漫游/跟随/战斗会暂停，直到 releaseMovement()。
-// walkTo 每条路线只需调用一次，走到后自动停下；坐标不可达时每 20 tick 重试一次。
+// walkTo 每条路线只需调用一次。第 5 个参数 radius 是「多近算走到」（默认 1.5 格，舞台标记点可传 0.3）。
+// 一条腿有两种结局，都会自己结束、不会永远卡住：
+//   arrived  走到了半径内，或者路线跑完了（寻路只停在方块中心，所以 radius 是请求不是保证）
+//   blocked  根本找不到路（重试 3 次、每次隔 20 tick 之后放弃）
+// getMoveState() 返回 ai / hold / walk / arrived / blocked / follow，读到的值会保持到下一条移动指令。
+// getMoveError() 是腿结束时离目标点还差几格（跑动中为 0）；要精确站位就据此再 teleport 补掉残差。
+// 「走到位再演下一拍」用 stage.until 等，不要猜 tick 数：
+//   npc.walkTo(x, y, z, 1.0, 0.3);
+//   stage.until(function () { var s = npc.getMoveState(); return s === "arrived" || s === "blocked"; },
+//               function () { npc.perform("bow"); }, 100, function () { npc.say("走位超时"); });
 // followPlayer 会持续跟着玩家（约 3 格内停下），玩家离开/死亡后原地待命，直到换动作或 releaseMovement。
-// isMoving 反映是否还有目的地（已到达或 stopMoving 后为 false）。
+// isMoving 反映是否还有目的地（腿已结束或 stopMoving 后为 false）。
 // 定时器只在运行期存在（不存档），脚本被修改/停用、NPC 死亡、/glbrender script reload 时都会清空。
 // 全部动作只在服务端执行（位置/朝向/动作都会同步给客户端）。
 // stage 是这段脚本自己的时间线（每个脚本一份，每服务器 tick 推进一次，不随 NPC 数量重复触发）：
 //   stage.after(ticks, fn) / stage.every(ticks, fn) / stage.cancel(handle) / stage.now() / stage.clear()
+//   stage.until(条件fn, 到位fn[, 超时ticks, 超时fn])  每 tick 查一次条件，第一次成立就执行并自动移除；
+//                     超时 ticks 后改执行超时 fn（省略或 0 = 无限等，那就用 scene.until 好让 scene.stop 收得掉）
 //   20 tick = 1 秒；闭包会捕获调度时的 NPC，天然就是「每个演员各自的走位表」。
 // cast 是全世界已加载 NPC 的登记表（世界脚本和 NPC 脚本里都能用），用来让一场戏指挥别的演员：
 //   cast.named("Alice")  按 Display·Name 查（不区分大小写、忽略首尾空格），没有这只 NPC 时返回 null
 //   cast.byUuid(uuid)    按 getUuid() 精确查；cast.size() 当前可见演员数
 //   名字要唯一：多只同名时取先登记的那只；cast 是全服范围，不同维度同名也会混。
 // stage.scene() 是这段脚本里一场戏自己的时间线组，单独停止不会影响 stage 上的其他任务：
-//   var scene = stage.scene(); scene.after(40, fn); scene.every(20, fn);
+//   var scene = stage.scene(); scene.after(40, fn); scene.every(20, fn); scene.until(条件fn, fn);
 //   scene.stop()         只丢掉这场戏还没触发的节拍（stage.after / 其他 scene 不受影响）
 //   scene.isPlaying()    还有节拍没触发？          scene.now() 与 stage.now() 同一个时钟
 //   世界脚本的 init/tick 会对每只 NPC 各触发一次，所以一场戏要从 interact 这类「只触发一次」的事件里开始。
 
 var talks = 0;
 var ACTIONS = ["attack", "dance", "leap", "dash_leap", "jump", "land"];
+var walkHandle = 0;
 
 function init(event) {
     event.getNpc().say("（我的脚本已加载）");
@@ -74,12 +87,26 @@ function interact(event) {
     var npc = event.getNpc();
     var player = event.getPlayer();
     talks = talks + 1;
+    var action = ACTIONS[(talks - 1) % ACTIONS.length];
     npc.lookAtPlayer(player);
-    // 每次右键换下一个一次性动作：演完自动回到走路/待机状态机，不用 clearClip。
-    // dance 会钉在原地演完（212 tick），其余不接管移动。模型缺这个 clip 时会在聊天栏提示一次可用清单。
-    npc.perform(ACTIONS[(talks - 1) % ACTIONS.length]);
     player.sendMessage("[" + npc.getDisplayName() + "] 你好，" + player.getName() + "！");
     if (talks === 3) npc.say("今天已经聊了三次了。");
+
+    // 先走到玩家面前 2 格的标记点，到位之后再演下一个动作 —— 不猜 tick 数。
+    // 再次右键会取消上一次还没到位的等待，免得两条走位叠在一起。
+    if (walkHandle !== 0) stage.cancel(walkHandle);
+    npc.walkTo(player.getX(), player.getY(), player.getZ() + 2, 1.0, 0.3);
+    walkHandle = stage.until(
+        function () { var s = npc.getMoveState(); return s === "arrived" || s === "blocked"; },
+        function () {
+            walkHandle = 0;
+            // 演完自动回到走路/待机状态机，不用 clearClip。dance 会钉在原地演完（212 tick），其余不接管移动。
+            npc.perform(action);
+            if (npc.getMoveState() === "blocked") npc.say("（走不过去，就地演了）");
+        },
+        100,
+        function () { walkHandle = 0; npc.say("（走位超时）"); npc.perform(action); }
+    );
 }
 
 // 走位 / 动作 / 传送示例（按需取消注释）：

@@ -1,6 +1,7 @@
 package com.huashanlunjian.glbrender.tools
 
 import com.huashanlunjian.glbrender.npc.script.GlbCameraMath
+import com.huashanlunjian.glbrender.npc.script.GlbScriptCondition
 import com.huashanlunjian.glbrender.npc.script.GlbScriptEngines
 import com.huashanlunjian.glbrender.npc.script.GlbScriptHost
 import com.huashanlunjian.glbrender.npc.script.GlbScriptStage
@@ -150,6 +151,58 @@ fun main() {
     check(stage.after(10, Runnable { }) == 0) { "stage cap not enforced" }
     stage.clear()
 
+    // `until`: poll a condition every tick, fire once on the tick it becomes true, then remove itself. This is what
+    // lets a scene say "walk to the mark, then bow" without guessing how many ticks the walk takes.
+    val untilStage = GlbScriptStage()
+    val untilLog = mutableListOf<String>()
+    var gate = false
+    val wait = untilStage.until(GlbScriptCondition { gate }, Runnable { untilLog += "met@${untilStage.now()}" })
+    check(wait != 0 && untilStage.size == 1) { "until rejected a task" }
+    untilStage.tick()
+    untilStage.tick()
+    check(untilLog.isEmpty()) { "until fired before its condition held: $untilLog" }
+    gate = true
+    untilStage.tick()
+    check(untilLog == listOf("met@3")) { "until did not fire when the condition became true: $untilLog" }
+    check(untilStage.size == 0) { "until kept the finished task: ${untilStage.size}" }
+    untilStage.tick()
+    check(untilLog.size == 1) { "until fired twice: $untilLog" }
+
+    // A budget ends the wait and runs the fallback exactly once, so an unreachable mark cannot hang a scene forever.
+    val budget = untilStage.until(
+        GlbScriptCondition { false },
+        Runnable { untilLog += "never" },
+        3,
+        Runnable { untilLog += "timeout@${untilStage.now()}" },
+    )
+    check(budget != 0) { "until with a timeout was rejected" }
+    repeat(2) { untilStage.tick() }
+    check(untilLog.size == 1) { "timeout fired early: $untilLog" }
+    untilStage.tick()
+    check(untilLog == listOf("met@3", "timeout@7")) { "timeout beat wrong: $untilLog" }
+    check(untilStage.size == 0) { "timed-out until kept its task: ${untilStage.size}" }
+
+    // cancel drops a pending wait; a throwing condition is reported once and dropped, like a throwing callback.
+    val cancelled = untilStage.until(GlbScriptCondition { true }, Runnable { untilLog += "cancelled" })
+    check(untilStage.cancel(cancelled)) { "until could not be cancelled" }
+    untilStage.tick()
+    check(untilLog.size == 2) { "cancelled until fired: $untilLog" }
+
+    val untilErrors = mutableListOf<Throwable>()
+    val badCondition = GlbScriptStage { untilErrors += it }
+    badCondition.until(GlbScriptCondition { throw IllegalStateException("cond") }, Runnable { })
+    badCondition.tick()
+    badCondition.tick()
+    check(untilErrors.size == 1 && badCondition.size == 0) { "throwing condition not dropped once: ${untilErrors.size}" }
+
+    // An indefinite wait is only safe behind a scene handle: scene.stop() has to be able to drop it.
+    val waitScene = untilStage.scene()
+    waitScene.until(GlbScriptCondition { gate }, Runnable { untilLog += "scene-wait" })
+    check(waitScene.isPlaying()) { "scene until not registered" }
+    waitScene.stop()
+    untilStage.tick()
+    check(untilLog.none { it == "scene-wait" }) { "stopped scene wait fired: $untilLog" }
+
     // Scene grouping: `stage.scene()` hands out independent beats, so stopping one scene leaves the clock untouched.
     val sceneStage = GlbScriptStage()
     val sceneLog = mutableListOf<String>()
@@ -185,6 +238,8 @@ fun main() {
     check(sceneLog.none { it == "cleared" }) { "clear left a scene task behind: $sceneLog" }
 
     // `stage` is bound into the engine before evaluation, and a callback scheduled from `init` fires on that clock.
+    // `until` additionally proves Nashorn coerces a boolean-returning JS function to our own GlbScriptCondition, not
+    // just to Runnable — the sandbox rejects every JDK class, so the condition type has to be ours.
     val stageLines = mutableListOf<String>()
     val stageHost = GlbScriptHost(
         "stage.js",
@@ -196,6 +251,11 @@ fun main() {
                 var handle = stage.after(2, function () { print("after " + event.getNpc().getDisplayName()); });
                 stage.every(3, function () { print("beat " + stage.now()); });
                 print("handle " + (handle > 0));
+                var ready = false;
+                stage.after(2, function () { ready = true; });
+                stage.until(function () { return ready; }, function () { print("until " + stage.now()); });
+                stage.until(function () { return false; }, function () { print("no-timeout"); },
+                            2, function () { print("timeout " + stage.now()); });
             }
             """.trimIndent(),
         ),
@@ -203,7 +263,7 @@ fun main() {
     stageHost.fire("init", FakeEvent("Violet"))
     check(stageLines == listOf("now 0", "handle true")) { "stage binding missing: $stageLines" }
     repeat(3) { stageHost.tickStage() }
-    check(stageLines == listOf("now 0", "handle true", "after Violet", "beat 3")) {
+    check(stageLines == listOf("now 0", "handle true", "after Violet", "until 2", "timeout 2", "beat 3")) {
         "stage callbacks wrong: $stageLines"
     }
 
@@ -296,15 +356,25 @@ fun main() {
     npcExample.fire("init", FakeEvent(exampleNpc))
     npcExample.fire("interact", FakeInteractEvent(exampleNpc, examplePlayer))
     check(!npcExample.errored) { "per-NPC example failed: $npcExampleLines" }
-    check(exampleNpc.actions == listOf("lookAtPlayer(Steve)", "perform(attack)")) {
-        "per-NPC example lookAtPlayer/perform missing: ${exampleNpc.actions}"
+    // The template stages its performance behind arrival: the walk goes out at once, the action only once the leg ends.
+    check(exampleNpc.actions == listOf("lookAtPlayer(Steve)", "walkTo(1.0,64.0,0.0,1.0,0.3)")) {
+        "per-NPC example should walk before performing: ${exampleNpc.actions}"
     }
     check(examplePlayer.messages.single() == "[Violet] 你好，Steve！") {
         "per-NPC example sendMessage missing: ${examplePlayer.messages}"
     }
+    repeat(3) {
+        exampleNpc.advanceMove()
+        npcExample.tickStage()
+    }
+    check(!npcExample.errored) { "per-NPC example failed while waiting: $npcExampleLines" }
+    check(exampleNpc.getMoveState() == "arrived") { "fake leg did not end: ${exampleNpc.getMoveState()}" }
+    check(exampleNpc.actions.last() == "perform(attack)") {
+        "per-NPC example did not perform on arrival: ${exampleNpc.actions}"
+    }
 
     // Action API: every behavior-vocabulary method is reachable from JS with its documented argument shapes. In
-    // particular the optional speed has to work both ways — walkTo takes 3 or 4 arguments, followPlayer 2 or 3 —
+    // particular the optional arguments have to work every way — walkTo takes 3, 4 or 5, followPlayer 2 or 3 —
     // which is why they carry @JvmOverloads.
     val actionNpc = FakeNpc("Violet")
     val actions = GlbScriptHost(
@@ -317,6 +387,8 @@ fun main() {
                 var player = event.getPlayer();
                 npc.walkTo(1.5, 64, -3.5);
                 npc.walkTo(2, 64, 2, 1.5);
+                npc.walkTo(2, 64, 2, 1.5, 0.3);
+                npc.say("state " + npc.getMoveState() + " " + npc.getMoveError());
                 npc.walkToPlayer(player);
                 npc.stopMoving();
                 npc.lookAt(0, 65, 10);
@@ -358,8 +430,9 @@ fun main() {
     check(!actions.errored) { "action API script failed: $demoLines" }
     check(
         actionNpc.actions == listOf(
-            "walkTo(1.5,64.0,-3.5,1.0)",
-            "walkTo(2.0,64.0,2.0,1.5)",
+            "walkTo(1.5,64.0,-3.5,1.0,1.5)",
+            "walkTo(2.0,64.0,2.0,1.5,1.5)",
+            "walkTo(2.0,64.0,2.0,1.5,0.3)",
             "walkToPlayer(Steve)",
             "stopMoving()",
             "lookAt(0.0,65.0,10.0)",
@@ -391,7 +464,7 @@ fun main() {
             "stopTimer(beat)",
         ),
     ) { "action API dispatch wrong: ${actionNpc.actions}" }
-    check(actionNpc.said == listOf("action ok", "cancel ok", "move ok", "hp ok")) {
+    check(actionNpc.said == listOf("state walk 0", "action ok", "cancel ok", "move ok", "hp ok")) {
         "health/movement getters wrong: ${actionNpc.said}"
     }
 
@@ -543,7 +616,7 @@ fun main() {
 
     println(
         "scriptSelfTest PASS: engine=" + GlbScriptEngines.JAVASCRIPT +
-            ", events=init/tick/interact/damaged/death/timer, clock=stage+scene, sandbox=no-java",
+            ", events=init/tick/interact/damaged/death/timer, clock=stage+scene+until, sandbox=no-java",
     )
 }
 
@@ -566,6 +639,12 @@ class FakeNpc(private val name: String) {
 
     /** Mutable so the duel example's `attack` calls can actually drain health on the target. */
     var hp: Double = 17.5
+
+    // Stands in for the server's locomotion state: a scripted leg runs a few ticks and then ends, so a script's
+    // `stage.until(getMoveState() == "arrived", ...)` chain can be exercised end to end without a game.
+    private var moveState = "ai"
+    private var moveError = 0.0
+    private var moveTicks = 0
 
     fun getUuid(): String = UUID.nameUUIDFromBytes(name.toByteArray()).toString()
 
@@ -633,16 +712,21 @@ class FakeNpc(private val name: String) {
     }
 
     @JvmOverloads
-    fun walkTo(x: Double, y: Double, z: Double, speed: Double = 1.0) {
-        actions += "walkTo($x,$y,$z,$speed)"
+    fun walkTo(x: Double, y: Double, z: Double, speed: Double = 1.0, radius: Double = 1.5) {
+        actions += "walkTo($x,$y,$z,$speed,$radius)"
+        moveState = "walk"
+        moveError = 0.0
+        moveTicks = 3
     }
 
     fun stopMoving() {
         actions += "stopMoving()"
+        moveState = "hold"
     }
 
     fun releaseMovement() {
         actions += "releaseMovement()"
+        moveState = "ai"
     }
 
     fun lookAt(x: Double, y: Double, z: Double) {
@@ -724,11 +808,13 @@ class FakeNpc(private val name: String) {
 
     fun teleport(x: Double, y: Double, z: Double) {
         actions += "teleport($x,$y,$z)"
+        moveState = "hold"
     }
 
     @JvmOverloads
     fun followPlayer(player: FakePlayer, speed: Double = 1.0) {
         actions += "followPlayer(${player.getName()},$speed)"
+        moveState = "follow"
     }
 
     @JvmOverloads
@@ -742,6 +828,18 @@ class FakeNpc(private val name: String) {
     fun isAlive(): Boolean = hp > 0.0
 
     fun isMoving(): Boolean = true
+
+    fun getMoveState(): String = moveState
+
+    fun getMoveError(): Double = moveError
+
+    /** One server tick of locomotion: the fake leg ends a few ticks after `walkTo`, like a real route running out. */
+    fun advanceMove() {
+        if (moveState == "walk" && --moveTicks <= 0) {
+            moveState = "arrived"
+            moveError = 0.25
+        }
+    }
 
     @JvmOverloads
     fun startTimer(id: String, ticks: Int, repeat: Boolean = false) {
