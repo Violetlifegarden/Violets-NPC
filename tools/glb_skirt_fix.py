@@ -45,12 +45,10 @@ def load_glb(path):
         raise SystemExit(f'{path}: not a GLB (magic=0x{magic:08x})')
     gltf = None
     bin_chunk = b''
-    chunks = []
     off = 12
     while off < length:
         clen, ctype = struct.unpack_from('<II', data, off)
         chunk = data[off + 8:off + 8 + clen]
-        chunks.append((ctype, chunk))
         if ctype == CHUNK_JSON:
             gltf = json.loads(chunk.decode('utf-8'))
         elif ctype == CHUNK_BIN:
@@ -58,10 +56,10 @@ def load_glb(path):
         off += 8 + clen
     if gltf is None:
         raise SystemExit(f'{path}: no JSON chunk')
-    return gltf, bytearray(bin_chunk), chunks
+    return gltf, bytearray(bin_chunk)
 
 
-def save_glb(path, gltf, bin_chunk, chunks):
+def save_glb(path, gltf, bin_chunk):
     payload = json.dumps(gltf, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
     payload += b' ' * ((4 - len(payload) % 4) % 4)
     bin_out = bytes(bin_chunk)
@@ -254,7 +252,7 @@ def main():
     parser.add_argument('--reweight', action='append', default=[], metavar='meshNode:fromBone=toBone')
     args = parser.parse_args()
 
-    gltf, bin_chunk, chunks = load_glb(args.glb)
+    gltf, bin_chunk = load_glb(args.glb)
     for spec in args.reparent:
         bone, _, parent_name = spec.partition('=')
         reparent(gltf, bone.strip(), parent_name.strip())
@@ -263,7 +261,7 @@ def main():
         from_bone, _, to_bone = mapping.partition('=')
         reweight(gltf, bin_chunk, mesh_node.strip(), from_bone.strip(), to_bone.strip())
 
-    save_glb(args.out, gltf, bin_chunk, chunks)
+    save_glb(args.out, gltf, bin_chunk)
     print(f'written    = {args.out}')
 
 
