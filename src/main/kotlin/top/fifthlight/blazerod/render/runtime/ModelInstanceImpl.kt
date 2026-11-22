@@ -103,7 +103,7 @@ class ModelInstanceImpl(
         modelData.undirtyNodeCount = 0
         modelData.undirtyCameraCount = 0
         for (i in scene.nodes.indices) {
-            modelData.transformMaps[i].clearFrom(TransformId.ABSOLUTE.next)
+            modelData.transformMaps[i].reset()
             modelData.transformDirty[i] = true
         }
     }

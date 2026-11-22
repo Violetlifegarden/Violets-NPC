@@ -754,7 +754,10 @@ fun main() {
     check("setAnimPaused(true)" in anonNpc.actions && "releaseMovement()" in sakikoNpc.actions) {
         "tableau/hand-back missing: ${anonNpc.actions} / ${sakikoNpc.actions}"
     }
-    check(chasePlayer.messages.last() == "[168] 完。视角与移动已交还。") {
+    // Scene lines are tagged "第 N 场"; only finish() speaks without one, so the end card is "any [168] line that is
+    // not a scene header". Wording stays the author's, the check stays about reaching the end.
+    val endCard = chasePlayer.messages.last()
+    check(endCard.startsWith("[168] ") && "第 " !in endCard) {
         "chase did not reach its end card: ${chasePlayer.messages}"
     }
 

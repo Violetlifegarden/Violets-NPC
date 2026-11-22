@@ -10,25 +10,31 @@ import top.fifthlight.blazerod.model.TransformId
 import java.util.*
 
 class TransformMap(first: NodeTransformView?) {
+    private val bindTransform = (first ?: NodeTransform.Decomposed()).clone()
+
     val transforms = EnumMap<TransformId, NodeTransform>(TransformId::class.java).also {
-        it[TransformId.FIRST] = first?.clone() ?: NodeTransform.Decomposed()
+        it[TransformId.FIRST] = bindTransform.clone()
     }
 
     private val dirtyTransforms = EnumSet.noneOf(TransformId::class.java)
 
     private val intermediateMatrices = EnumMap<TransformId, Matrix4f>(TransformId::class.java).also {
-        it[TransformId.FIRST] = Matrix4f().also { matrix -> first?.applyOnMatrix(matrix) }
+        it[TransformId.FIRST] = Matrix4f().also { matrix -> bindTransform.applyOnMatrix(matrix) }
     }
 
     /**
-     * 清除从指定 TransformId 开始的所有变换。
-     *
-     * @param id 起始 TransformId。
+     * Restores the node's bind transform: [TransformId.FIRST] is re-cloned from the scene and every layer above
+     * it is dropped. Animation channels write into FIRST itself (glTF channels target [TransformId.ABSOLUTE], the
+     * same id), so clearing only the layers above it is not a reset: a node the next clip does not animate keeps
+     * the previous clip's sampled values — a death clip's hips translation makes the following idle stand sunk
+     * into the floor.
      */
-    fun clearFrom(id: TransformId = TransformId.FIRST) {
-        transforms.keys.removeIf { it >= id }
-        intermediateMatrices.keys.removeIf { it >= id }
-        dirtyTransforms.removeIf { it >= id }
+    fun reset() {
+        transforms.clear()
+        intermediateMatrices.clear()
+        dirtyTransforms.clear()
+        transforms[TransformId.FIRST] = bindTransform.clone()
+        intermediateMatrices[TransformId.FIRST] = Matrix4f().also { matrix -> bindTransform.applyOnMatrix(matrix) }
     }
 
     private val tempAccumulatedMatrix = Matrix4f()

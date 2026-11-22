@@ -26,6 +26,8 @@ import com.huashanlunjian.glbrender.client.FirstPersonArm
 import com.huashanlunjian.glbrender.tools.editor.GlbPicker
 import top.fifthlight.blazerod.gl.GpuTexture
 import top.fifthlight.blazerod.gl.TextureFormat
+import top.fifthlight.blazerod.model.HumanoidTag
+import top.fifthlight.blazerod.model.Scene
 import top.fifthlight.blazerod.model.loader.LoadContext
 import top.fifthlight.blazerod.model.loader.ModelFileLoader
 import top.fifthlight.blazerod.model.animation.Animation
@@ -165,37 +167,43 @@ private suspend fun render(
     instance.clearTransform()
     instance.updateRenderData(0f)
 
-    fun boneY(name: String): String {
-        val index = scene.nodeNameMap.entries.firstOrNull { it.key.equals(name, true) }?.value?.nodeIndex ?: return "?"
+    fun boneY(name: String, tag: HumanoidTag? = null): String {
+        val index = scene.nodeNameMap.entries.firstOrNull { it.key.equals(name, true) }?.value?.nodeIndex
+            ?: tag?.let { scene.humanoidTagMap[it]?.nodeIndex } ?: return "?"
         val m = Matrix4f()
         instance.copyNodeWorldTransform(index, m)
         return "%.3f".format(m.getTranslation(Vector3f()).y)
     }
     println(
-        "bind pose   = hipsY=${boneY("mixamorig_Hips")} headY=${boneY("mixamorig_Head")} " +
-            "toeY=${boneY("mixamorig_LeftToeBase")}"
+        "bind pose   = hipsY=${boneY("mixamorig_Hips", HumanoidTag.HIPS)} " +
+            "headY=${boneY("mixamorig_Head", HumanoidTag.HEAD)} " +
+            "toeY=${boneY("mixamorig_LeftToeBase", HumanoidTag.LEFT_TOES)}"
     )
+
+    // Clips for the switch probe and the optional preview: the model's own animations, or its clip library.
+    val clipLibrary: Pair<List<Animation>, Scene?> = if (clipSourcePath == null) {
+        (loadResult.animations ?: emptyList()) to
+            (loadResult.model?.defaultScene ?: loadResult.model?.scenes?.firstOrNull())
+    } else {
+        val sourceLoader = ServiceLoader.load(ModelFileLoader::class.java).toList()
+            .firstOrNull { clipSourcePath.extension.lowercase() in it.extensions.keys }
+            ?: error("No ModelFileLoader for ${clipSourcePath.extension}")
+        val source = sourceLoader.load(clipSourcePath, LoadContext.File(clipSourcePath.parent))
+        println("clip source = ${clipSourcePath.fileName} (${source.animations?.size ?: 0} clips)")
+        (source.animations ?: emptyList()) to
+            (source.model?.defaultScene ?: source.model?.scenes?.firstOrNull())
+    }
 
     // Probe clips first, on throwaway instances of its own: the render below releases its task, which can
     // drop the scene refcount to zero and close it, and a closed scene cannot back new instances.
     probeAnimations(scene, loadResult.animations ?: emptyList())
     probeInertialization(scene, loadResult.animations ?: emptyList())
+    probeClipSwitch(scene, clipLibrary.first, clipLibrary.second)
 
     // Optional single-clip preview: draws the rig in one clip at a fixed time, so an in-game pose can be
     // reproduced without Minecraft (and without the NPC animator/state machine in the way).
     if (!clipName.isNullOrEmpty()) {
-        val (animations, sourceScene) = if (clipSourcePath == null) {
-            (loadResult.animations ?: emptyList()) to
-                (loadResult.model?.defaultScene ?: loadResult.model?.scenes?.firstOrNull())
-        } else {
-            val sourceLoader = ServiceLoader.load(ModelFileLoader::class.java).toList()
-                .firstOrNull { clipSourcePath.extension.lowercase() in it.extensions.keys }
-                ?: error("No ModelFileLoader for ${clipSourcePath.extension}")
-            val source = sourceLoader.load(clipSourcePath, LoadContext.File(clipSourcePath.parent))
-            println("clip source = ${clipSourcePath.fileName} (${source.animations?.size ?: 0} clips)")
-            (source.animations ?: emptyList()) to
-                (source.model?.defaultScene ?: source.model?.scenes?.firstOrNull())
-        }
+        val (animations, sourceScene) = clipLibrary
         val animation = animations.firstOrNull {
             it.name?.equals(clipName, ignoreCase = true) == true
         } ?: error("No clip named $clipName")
@@ -211,8 +219,9 @@ private suspend fun render(
         instance.updateRenderData(0f)
         println(
             "clip        = ${animation.name} @ ${clipTime}s " +
-                "hipsY=${boneY("mixamorig_Hips")} headY=${boneY("mixamorig_Head")} " +
-                "toeY=${boneY("mixamorig_LeftToeBase")}"
+                "hipsY=${boneY("mixamorig_Hips", HumanoidTag.HIPS)} " +
+                "headY=${boneY("mixamorig_Head", HumanoidTag.HEAD)} " +
+                "toeY=${boneY("mixamorig_LeftToeBase", HumanoidTag.LEFT_TOES)}"
         )
     }
 
@@ -515,10 +524,72 @@ private fun probeInertialization(scene: RenderScene, animations: List<Animation>
 private const val FULL_BRIGHT = 15728880
 
 /**
+ * Replays the animator's clip switch — play [death] to its fallen pose, `clearTransform()`, then play [idle] — and
+ * reports the hips height at each step. The comparison that matters is the last two numbers: a switch that leaves
+ * the death clip's root translation behind stands the idle pose sunk into the floor, which is easy to mistake for a
+ * bad asset. Runs on CPU before the draw, like the other probes.
+ */
+private fun probeClipSwitch(scene: RenderScene, animations: List<Animation>, sourceScene: Scene?) {
+    val death = animations.firstOrNull { it.name?.equals("death", ignoreCase = true) == true }
+    val idle = animations.firstOrNull { it.name?.equals("idle", ignoreCase = true) == true }
+    if (death == null || idle == null || sourceScene == null) {
+        println("clip switch = skipped (needs death + idle, model has ${animations.size} clip(s))")
+        return
+    }
+    val hips = scene.humanoidTagMap[HumanoidTag.HIPS]?.nodeIndex
+    if (hips == null) {
+        println("clip switch = skipped (no HIPS humanoid tag)")
+        return
+    }
+    val deathItem = ClipRetarget.bind(scene, death, sourceScene)
+    val idleItem = ClipRetarget.bind(scene, idle, sourceScene)
+
+    fun play(item: AnimationItemImpl, instance: ModelInstance, time: Float) {
+        val itemInstance = AnimationItemInstance.Factory.of(item)
+        val context = TimedAnimationContext()
+        val state = itemInstance.createState(context)
+        context.tick = (time * 20f).toLong()
+        state.updateTime(context)
+        itemInstance.apply(instance, itemInstance.update(context, state))
+        instance.updateRenderData(0f)
+    }
+
+    fun hipsY(instance: ModelInstance): Float {
+        val m = Matrix4f()
+        instance.copyNodeWorldTransform(hips, m)
+        return m.getTranslation(Vector3f()).y
+    }
+
+    val idleOnly = ModelInstance.Factory.of(scene)
+    idleOnly.clearTransform()
+    play(idleItem, idleOnly, 0.5f)
+    val standing = hipsY(idleOnly)
+
+    val switched = ModelInstance.Factory.of(scene)
+    switched.clearTransform()
+    play(deathItem, switched, 3.0f)
+    val fallen = hipsY(switched)
+    // Exactly what GlbNpcAnimator.animate does when the selected clip changes.
+    switched.clearTransform()
+    play(idleItem, switched, 0.5f)
+    val restored = hipsY(switched)
+
+    val verdict = if (kotlin.math.abs(restored - standing) < 0.01f) {
+        "ok"
+    } else {
+        "CHECK (root translation survives the switch)"
+    }
+    println(
+        "clip switch = hipsY standing=%.3f fallen=%.3f death->idle=%.3f %s".format(
+            standing, fallen, restored, verdict,
+        )
+    )
+}
+
+/**
  * Drives every clip across five samples of its duration and reports how much each bone's world matrix
  * changes, so clip playback can be proven on a machine with no player. Each clip is sampled on a pristine
- * instance of its own: clips write into the ABSOLUTE slot, which clearTransform leaves alone, so a shared
- * instance would make an earlier clip's leftover value look like the next clip's motion. A clip that
+ * instance of its own, so one clip's probe can never inherit what another clip left behind. A clip that
  * resolves no channel target moves nothing, which is the failure this catches.
  */
 private fun probeAnimations(scene: RenderScene, animations: List<Animation>) {
