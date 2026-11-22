@@ -6,16 +6,18 @@
 //
 // 舞台准备（编辑器里设，脚本改不了）：
 //   Stats·Melee Strength = 0   —— 打不死（0 伤害仍会触发受击闪红与音效）
-//   Stats·Knockback      = 2.0 —— 挨打不后退，站桩对打
+//   Stats·Knockback      = 2.0 —— 打斗位移由脚本编排（推搡/突进），关掉原版击退免得起冲突
 //   Advanced·Script 关掉       —— 不让单 NPC 脚本插手
 //
-// 分镜（tick = 1/20 秒；总长约 28 秒）：
-//   第 1 场 0–55     侧向全景，祥子从 16 格远处冲刺追到爱音面前 2.2 格
-//   第 2 场 55–230   爱音视角（cameraAttach 附身：机位每帧贴住爱音的眼睛和头部朝向），对白三句
-//   第 3 场 230–285  切远处固定机位，爱音向右侧逃跑 2 秒，祥子追
-//   第 4 场 285–455  爱音视角附身，开打：祥子每 12 tick 一拳，爱音每 24 tick 一拳（正好快一倍）
-//   第 5 场 455–620  切两人头顶俯视，爱音开启「布拉克克」：暗色 + 自发光 + 变大 + 魂烟
-//   第 6 场 620–690  侧面主镜位定格，交还视角与移动
+// 分镜（tick = 1/20 秒；总长约 32 秒）：
+//   第 1 场 0–55     侧向全景（形心对焦），祥子从 16 格远处冲刺追到爱音面前 2.2 格
+//   第 2 场 55–230   爱音视角（cameraAttach 附身），对白三句
+//   第 3 场 230–285  切远处固定机位（形心对焦），爱音向右侧逃跑 2 秒，祥子追
+//   第 4 场 285–475  侧向主镜位（形心对焦）两人推搡互殴：祥子 11 tick 一拳、爱音 22 tick 一拳，
+//                    每 16 tick 一方压上另一方后撤，36 tick 处祥子一次 dash_leap 突进；
+//                    70 tick 后切回爱音视角，挨打时镜头横滚抖动，对白两句
+//   第 5 场 475–640  头顶俯视（形心对焦），爱音开启「布拉克克」：暗色 + 自发光 + 变大 + 魂烟
+//   第 6 场 640–710  侧面主镜位（形心对焦）定格，交还视角与移动
 //
 // 跑速 3.5 是按 arms.glb 的 run clip 地面速度反推的；若看起来打滑就调小，走起来太慢就调大。
 
@@ -129,7 +131,7 @@ function play(player) {
 
     // ---- 第 1 场：侧向全景，祥子冲刺追上来 ----
     player.sendMessage("[168] 第 1 场：祥子从远处追上来。");
-    player.cameraTo(midX - rx * 10, gy + 4, midZ - rz * 10, midX, gy + 1.2, midZ, 15);
+    player.cameraFrame(midX - rx * 10, gy + 4, midZ - rz * 10, [anon, sakiko], 15);
     player.cameraFov(80, 15);
     player.cameraClip(true);
 
@@ -165,8 +167,8 @@ function play(player) {
         var ex = anon.getX() + rx * 14, ez = anon.getZ() + rz * 14;
         var sx = anon.getX(), sz = anon.getZ();
         var cx = (anon.getX() + ex) / 2, cz = (anon.getZ() + ez) / 2;
-        player.cameraTo(cx - rx * 9, gy + 5, cz - rz * 9, cx, gy + 1.0, cz, 10);
-        player.cameraFov(90, 10);
+        player.cameraFrame(cx - rx * 11, gy + 5, cz - rz * 11, [anon, sakiko], 10);
+        player.cameraFov(95, 10);
         line(anon, "oh no 丰川祥子要追上来啦，我们快逃逸", 50);
         anon.setSprint(true);
         anon.walkTo(ex, gy, ez, 3.5, 0.8);
@@ -183,30 +185,101 @@ function play(player) {
         });
     }
 
-    // ---- 第 4 场：爱音视角，开打 ----
+    // ---- 第 4 场：侧向主镜位开打 → 爱音视角 ----
     function fight() {
         sakiko.setSprint(false);
         anon.faceActor(sakiko, 4);
         sakiko.faceActor(anon, 4);
-        player.cameraAttach(anon, 6);
-        player.cameraFov(70, 6);
-        player.cameraRoll(-5, 6);
-        line(anon, "Oh no 丰川祥子你不要开挂呀！ no！", 55);
-        scene.after(20, function () {
+
+        var ax = anon.getX(), ay = anon.getY(), az = anon.getZ();
+        var kx = sakiko.getX(), kz = sakiko.getZ();
+        var mx = (ax + kx) / 2, mz = (az + kz) / 2;
+        player.cameraFrame(mx - rx * 11, ay + 3.0, mz - rz * 11, [anon, sakiko], 8);
+        player.cameraFov(85, 8);
+        player.cameraRoll(0, 8);
+        player.sendMessage("[168] 第 4 场：开打（侧向主镜位，形心对焦）。");
+
+        var pov = false;
+        var rollSign = 1;
+        var sakikoSwings = 0, sakikoHits = 0, anonSwings = 0, anonHits = 0;
+
+        // 祥子 11 tick 一拳（再快就会被 20 tick 受击无敌帧吃掉），爱音 22 tick 一拳 —— 正好快一倍
+        var sakikoBeat = scene.every(11, function () {
+            if (!running) return;
+            sakikoSwings++;
+            if (sakiko.attack(anon)) {
+                sakikoHits++;
+                anon.particles("crit", 6, 0.4, 0.08);
+                anon.flash(0xFF9090, 4);
+                if (pov) {
+                    player.cameraRoll(3.5 * rollSign, 2);
+                    rollSign = -rollSign;
+                }
+            }
+        });
+        var anonBeat = scene.every(22, function () {
+            if (!running) return;
+            anonSwings++;
+            if (anon.attack(sakiko)) {
+                anonHits++;
+                sakiko.particles("crit", 5, 0.4, 0.08);
+                sakiko.flash(0xFFFFFF, 3);
+            }
+        });
+
+        // 推搡：每 16 tick 一方压上、另一方后撤，48 tick 换方向 —— 打斗一直在移动，但不会跑出主镜位
+        var push = 1;
+        var pushBeat = scene.every(16, function () {
+            if (!running) return;
+            var dx = anon.getX() - sakiko.getX(), dz = anon.getZ() - sakiko.getZ();
+            var d = Math.sqrt(dx * dx + dz * dz);
+            if (d < 0.001) return;
+            var ux = dx / d, uz = dz / d;
+            if (push > 0) {
+                sakiko.walkTo(anon.getX() - ux * 1.4, anon.getY(), anon.getZ() - uz * 1.4, 3.2, 0.9);
+                anon.walkRelative(ux * 0.7, 0, uz * 0.7, 2.4, 0.4);
+            } else {
+                anon.walkTo(sakiko.getX() + ux * 1.4, sakiko.getY(), sakiko.getZ() + uz * 1.4, 2.6, 0.9);
+                sakiko.walkRelative(-ux * 0.7, 0, -uz * 0.7, 2.4, 0.4);
+            }
+        });
+        var pushFlip = scene.every(48, function () {
+            push = -push;
+        });
+
+        // 一次全身突进：dash_leap + 逼近 + 爱音被打退
+        scene.after(36, function () {
+            if (!running) return;
+            sakiko.perform("dash_leap");
+            sakiko.walkTo(anon.getX(), anon.getY(), anon.getZ(), 3.4, 1.1);
+            var dx = anon.getX() - sakiko.getX(), dz = anon.getZ() - sakiko.getZ();
+            var d = Math.sqrt(dx * dx + dz * dz) || 1;
+            anon.walkRelative(dx / d * 1.4, 0, dz / d * 1.4, 3.0, 0.5);
+            anon.flash(0xFFFFFF, 6);
+            anon.particles("crit", 14, 0.5, 0.18);
+        });
+
+        // 70 tick 后切回爱音视角：附身 + 对白，挨拳时镜头跟着抖
+        scene.after(70, function () {
+            if (!running) return;
+            pov = true;
+            player.cameraAttach(anon, 6);
+            player.cameraFov(70, 6);
+            player.cameraRoll(-5, 6);
+            line(anon, "Oh no 丰川祥子你不要开挂呀！ no！", 55);
+        });
+        scene.after(90, function () {
+            if (!running) return;
             line(sakiko, "come here，loser！", 45);
         });
-        // 祥子每 12 tick 一拳，爱音每 24 tick 一拳 —— 正好快一倍
-        var sakikoBeat = scene.every(12, function () {
-            if (!running) return;
-            if (sakiko.attack(anon)) anon.particles("crit", 4, 0.35, 0.05);
-        });
-        var anonBeat = scene.every(24, function () {
-            if (!running) return;
-            if (anon.attack(sakiko)) sakiko.particles("crit", 4, 0.35, 0.05);
-        });
-        scene.after(160, function () {
+
+        scene.after(190, function () {
             scene.cancel(sakikoBeat);
             scene.cancel(anonBeat);
+            scene.cancel(pushBeat);
+            scene.cancel(pushFlip);
+            player.sendMessage("[168] 交手（命中/出手）：祥子 " + sakikoHits + "/" + sakikoSwings +
+                "，爱音 " + anonHits + "/" + anonSwings);
             powerUp();
         });
     }
@@ -216,7 +289,7 @@ function play(player) {
         var ax = anon.getX(), ay = anon.getY(), az = anon.getZ();
         var kx = sakiko.getX(), kz = sakiko.getZ();
         var cx = (ax + kx) / 2, cz = (az + kz) / 2;
-        player.cameraTo(cx - rx * 2, ay + 7, cz - rz * 2, cx, ay + 0.8, cz, 14);
+        player.cameraFrame(cx - rx * 2, ay + 7, cz - rz * 2, [anon, sakiko], 14);
         player.cameraFov(85, 14);
         player.cameraRoll(0, 14);
         line(anon, "丰川祥子你完蛋啦，看我开启布拉克克！", 70);
@@ -241,7 +314,7 @@ function play(player) {
         var ax = anon.getX(), ay = anon.getY(), az = anon.getZ();
         var kx = sakiko.getX(), kz = sakiko.getZ();
         var cx = (ax + kx) / 2, cz = (az + kz) / 2;
-        player.cameraTo(cx - rx * 7, ay + 3.5, cz - rz * 7, cx, ay + 1.2, cz, 24);
+        player.cameraFrame(cx - rx * 7, ay + 3.5, cz - rz * 7, [anon, sakiko], 24);
         player.cameraFov(75, 24);
         player.cameraRoll(0, 24);
         anon.setAnimPaused(true);

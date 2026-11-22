@@ -794,6 +794,37 @@ class GlbScriptPlayer(@get:JvmSynthetic internal val entity: Player) {
     }
 
     /**
+     * A fixed eye at ([x],[y],[z]) whose aim is the eye centroid of [actors], re-read on the client every frame — the
+     * wide shot that cannot lose an actor who walks or is knocked out of where it stood when the shot was cut.
+     * `actors` is a JavaScript array (`player.cameraFrame(x, y, z, [anon, sakiko], 10)`); actors in another dimension
+     * or already removed are skipped, and the shot is ignored when none is left. [ticks] is the glide into the shot.
+     */
+    @JvmOverloads
+    fun cameraFrame(
+        x: Double,
+        y: Double,
+        z: Double,
+        actors: Array<GlbScriptNpc>,
+        ticks: Int = DEFAULT_CAMERA_TICKS,
+    ) {
+        if (!isFinite(x, y, z)) return
+        val ids = ArrayList<Int>(actors.size)
+        for (actor in actors) {
+            val target = actor.npc
+            if (target.level() !== entity.level() || target.isRemoved) continue
+            ids += target.id
+            if (ids.size >= ScriptCameraPacket.MAX_FOCUS) break
+        }
+        if (ids.isEmpty()) return
+        sendCamera(
+            ScriptCameraPacket(
+                ScriptCameraPacket.MODE_FRAME, x, y, z, 0.0, 0.0, 0.0,
+                ScriptCameraPacket.NO_ENTITY, clampCameraTicks(ticks), ids,
+            ),
+        )
+    }
+
+    /**
      * Sets this player's field of view (zoom) and holds it; [ticks] is the fade length, 0 snaps. Usable with or
      * without a shot. Below ~30° reads as a telescope, above ~100° as a wide lens; the range is 10..170.
      */

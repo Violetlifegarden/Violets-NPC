@@ -27,6 +27,8 @@ data class ScriptCameraPacket(
     val lookZ: Double,
     val entityId: Int,
     val ticks: Int,
+    /** MODE_FRAME's actors: the look point is their eye centroid, re-read on the client every frame. */
+    val focusIds: List<Int> = emptyList(),
 ) : CustomPacketPayload {
     override fun type(): CustomPacketPayload.Type<out CustomPacketPayload> = TYPE
 
@@ -45,6 +47,16 @@ data class ScriptCameraPacket(
          * first-person view that keeps moving with the actor. The coordinates are unused.
          */
         const val MODE_ATTACH = 3
+
+        /**
+         * Fixed eye at (x,y,z) with the aim on the eye centroid of [focusIds], re-read every client frame. A fixed
+         * camera that still keeps every actor it was told to frame inside the shot — the answer to a wide shot that
+         * loses one of them when they walk apart.
+         */
+        const val MODE_FRAME = 4
+
+        /** Upper bound on actors in one framing shot; the centroid of more is pointless and the packet is small. */
+        const val MAX_FOCUS = 16
 
         const val NO_ENTITY = -1
 
@@ -65,6 +77,9 @@ data class ScriptCameraPacket(
                 buf.writeDouble(packet.lookZ)
                 buf.writeVarInt(packet.entityId)
                 buf.writeVarInt(packet.ticks.coerceIn(0, MAX_TICKS))
+                val focus = packet.focusIds.take(MAX_FOCUS)
+                buf.writeVarInt(focus.size)
+                for (id in focus) buf.writeVarInt(id)
             },
             { buf ->
                 val mode = buf.readByte().toInt()
@@ -76,15 +91,18 @@ data class ScriptCameraPacket(
                 val lookZ = buf.readDouble()
                 val entityId = buf.readVarInt()
                 val ticks = buf.readVarInt().coerceIn(0, MAX_TICKS)
-                ScriptCameraPacket(mode, x, y, z, lookX, lookY, lookZ, entityId, ticks)
+                val count = buf.readVarInt().coerceIn(0, MAX_FOCUS)
+                val focusIds = List(count) { buf.readVarInt() }
+                ScriptCameraPacket(mode, x, y, z, lookX, lookY, lookZ, entityId, ticks, focusIds)
             },
         )
 
         fun handleClient(packet: ScriptCameraPacket, context: IPayloadContext) {
             // Reject nonsense before it reaches the camera: a non-finite eye would poison every later interpolation.
-            if (packet.mode !in MODE_SET..MODE_ATTACH) return
+            if (packet.mode !in MODE_SET..MODE_FRAME) return
             if (packet.mode == MODE_ATTACH && packet.entityId == NO_ENTITY) return
-            if (packet.mode != MODE_RESET && packet.mode != MODE_ATTACH && !packet.hasFiniteTarget()) return
+            if (packet.mode == MODE_FRAME && packet.focusIds.isEmpty()) return
+            if (packet.mode !in setOf(MODE_RESET, MODE_ATTACH) && !packet.hasFiniteTarget()) return
             context.enqueueWork { GlbNpcClientHooks.applyCamera?.invoke(packet) }
         }
 

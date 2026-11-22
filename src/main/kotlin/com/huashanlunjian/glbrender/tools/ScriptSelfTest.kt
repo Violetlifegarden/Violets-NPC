@@ -691,7 +691,10 @@ fun main() {
     val chasePath = java.nio.file.Paths.get("examples/scripts/chase_168.js")
     check(java.nio.file.Files.isRegularFile(chasePath)) { "chase scene missing at ${chasePath.toAbsolutePath()}" }
     val anonNpc = FakeNpc("千早爱音").apply { hp = 1.0e9 }
-    val sakikoNpc = FakeNpc("丰川祥子").apply { hp = 1.0e9 }
+    val sakikoNpc = FakeNpc("丰川祥子").apply {
+        hp = 1.0e9
+        posX = 3.0
+    }
     val chasePlayer = FakePlayer("Director")
     val chaseHost = GlbScriptHost(
         "chase_168.js",
@@ -726,7 +729,17 @@ fun main() {
         "setGlow(true)" in anonNpc.actions && "setScale(1.15)" in anonNpc.actions) {
         "power-up render intents missing: ${anonNpc.actions}"
     }
+    check("perform(dash_leap)" in sakikoNpc.actions) { "the lunge never happened: ${sakikoNpc.actions}" }
+    check(sakikoNpc.actions.count { it.startsWith("walkTo(") } >= 8) {
+        "the brawl does not push across the stage: ${sakikoNpc.actions}"
+    }
+    check(anonNpc.actions.count { it.startsWith("walkRelative(") } >= 3) {
+        "the brawl does not give ground: ${anonNpc.actions}"
+    }
     check(chasePlayer.cameraCalls.size >= 6) { "shot list too short: ${chasePlayer.cameraCalls}" }
+    check(chasePlayer.cameraCalls.any { it.startsWith("cameraFrame(") && it.contains("[千早爱音;丰川祥子]") }) {
+        "wide shots are not centroid-framed: ${chasePlayer.cameraCalls}"
+    }
     check(chasePlayer.cameraCalls.any { it.startsWith("cameraAttach(千早爱音,") }) {
         "POV shots are not possessions: ${chasePlayer.cameraCalls}"
     }
@@ -777,6 +790,10 @@ class FakeNpc(private val name: String) {
     /** Mutable so the duel example's `attack` calls can actually drain health on the target. */
     var hp: Double = 17.5
 
+    /** Stage position; mutable so a choreography that branches on the distance between two actors still runs here. */
+    var posX: Double = 0.0
+    var posZ: Double = 0.0
+
     // Stands in for the server's locomotion state: a scripted leg runs a few ticks and then ends, so a script's
     // `stage.until(getMoveState() == "arrived", ...)` chain can be exercised end to end without a game.
     private var moveState = "ai"
@@ -823,11 +840,11 @@ class FakeNpc(private val name: String) {
 
     fun getTarget(): Any? = FakeNpc("Rival")
 
-    fun getX(): Double = 0.0
+    fun getX(): Double = posX
 
     fun getY(): Double = 64.0
 
-    fun getZ(): Double = 0.0
+    fun getZ(): Double = posZ
 
     fun say(text: String) {
         said += text
@@ -1130,6 +1147,10 @@ class FakePlayer(private val name: String) {
 
     fun cameraAttach(actor: FakeNpc, ticks: Int) {
         cameraCalls += "cameraAttach(${actor.getDisplayName()},$ticks)"
+    }
+
+    fun cameraFrame(x: Double, y: Double, z: Double, actors: Array<FakeNpc>, ticks: Int) {
+        cameraCalls += "cameraFrame($x,$y,$z,[" + actors.joinToString(";") { it.getDisplayName() } + "],$ticks)"
     }
 
     fun cameraReset(ticks: Int) {

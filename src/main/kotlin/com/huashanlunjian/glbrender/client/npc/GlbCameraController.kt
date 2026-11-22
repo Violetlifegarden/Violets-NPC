@@ -40,6 +40,9 @@ object GlbCameraController {
 
     /** Possessed entity (MODE_ATTACH). While set, the eye and the aim are re-read from its head every frame. */
     private var attachId = ScriptCameraPacket.NO_ENTITY
+
+    /** Framing shot actors (MODE_FRAME). While non-empty, the aim is their eye centroid, re-read every frame. */
+    private var frameIds: List<Int> = emptyList()
     private var startNanos = 0L
     private var durationNanos = 0L
 
@@ -85,6 +88,7 @@ object GlbCameraController {
             resetting = true
             trackId = ScriptCameraPacket.NO_ENTITY
             attachId = ScriptCameraPacket.NO_ENTITY
+            frameIds = emptyList()
             if (packet.ticks <= 0) release()
             return
         }
@@ -108,19 +112,30 @@ object GlbCameraController {
             // supplies the entry move, so the shot keeps following the actor while it walks or turns.
             attachId = packet.entityId
             trackId = ScriptCameraPacket.NO_ENTITY
+            frameIds = emptyList()
             toPosition = startPosition
             toLook = lastLook
+        } else if (packet.mode == ScriptCameraPacket.MODE_FRAME) {
+            // A fixed eye whose aim is the actors' centroid: both the eye (once) and the look point (every frame) are
+            // known, so a wide shot cannot lose an actor that walks out of where it stood when the shot was cut.
+            toPosition = Vec3(packet.x, packet.y, packet.z)
+            toLook = centroid(packet.focusIds, 1.0f) ?: lastLook
+            trackId = ScriptCameraPacket.NO_ENTITY
+            attachId = ScriptCameraPacket.NO_ENTITY
+            frameIds = packet.focusIds
         } else if (packet.mode == ScriptCameraPacket.MODE_TRACK) {
             // Tracking holds the eye where it is and only glides the aim onto the actor, so it never fights a
             // preceding cameraTo move.
             toPosition = startPosition
             trackId = packet.entityId
             attachId = ScriptCameraPacket.NO_ENTITY
+            frameIds = emptyList()
             toLook = resolveTrackedEye(packet) ?: Vec3(packet.lookX, packet.lookY, packet.lookZ)
         } else {
             toPosition = Vec3(packet.x, packet.y, packet.z)
             trackId = ScriptCameraPacket.NO_ENTITY
             attachId = ScriptCameraPacket.NO_ENTITY
+            frameIds = emptyList()
             toLook = Vec3(packet.lookX, packet.lookY, packet.lookZ)
         }
     }
@@ -211,6 +226,9 @@ object GlbCameraController {
             val view = target.getViewVector(partialTick)
             toPosition = eye.add(view.scale(ATTACH_EYE_OFFSET))
             toLook = toPosition.add(view.scale(ATTACH_LOOK_AHEAD))
+        } else if (frameIds.isNotEmpty()) {
+            // Framing shot: follow the centroid, so actors walking or being shoved stay in the same shot.
+            centroid(frameIds, partialTick)?.let { toLook = it }
         } else if (trackId != ScriptCameraPacket.NO_ENTITY) {
             Minecraft.getInstance().level?.getEntity(trackId)?.let { toLook = it.getEyePosition(partialTick) }
         }
@@ -238,6 +256,7 @@ object GlbCameraController {
         resetting = false
         trackId = ScriptCameraPacket.NO_ENTITY
         attachId = ScriptCameraPacket.NO_ENTITY
+        frameIds = emptyList()
         durationNanos = 0L
         fovActive = false
         rollActive = false
@@ -351,6 +370,25 @@ object GlbCameraController {
     private fun resolveTrackedEye(packet: ScriptCameraPacket): Vec3? {
         if (packet.mode != ScriptCameraPacket.MODE_TRACK || packet.entityId == ScriptCameraPacket.NO_ENTITY) return null
         return Minecraft.getInstance().level?.getEntity(packet.entityId)?.eyePosition
+    }
+
+    /** Eye centroid of [ids], skipping actors that are gone; null when none is present (the shot keeps its last aim). */
+    private fun centroid(ids: List<Int>, partialTick: Float): Vec3? {
+        val level = Minecraft.getInstance().level ?: return null
+        var x = 0.0
+        var y = 0.0
+        var z = 0.0
+        var count = 0
+        for (id in ids) {
+            val entity = level.getEntity(id) ?: continue
+            if (entity.isRemoved) continue
+            val eye = entity.getEyePosition(partialTick)
+            x += eye.x
+            y += eye.y
+            z += eye.z
+            count++
+        }
+        return if (count == 0) null else Vec3(x / count, y / count, z / count)
     }
 
     private fun durationOf(ticks: Int): Long = ticks.coerceIn(0, ScriptCameraPacket.MAX_TICKS) * NANOS_PER_TICK
