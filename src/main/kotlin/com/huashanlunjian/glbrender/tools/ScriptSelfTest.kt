@@ -727,6 +727,9 @@ fun main() {
         "power-up render intents missing: ${anonNpc.actions}"
     }
     check(chasePlayer.cameraCalls.size >= 6) { "shot list too short: ${chasePlayer.cameraCalls}" }
+    check(chasePlayer.cameraCalls.any { it.startsWith("cameraAttach(千早爱音,") }) {
+        "POV shots are not possessions: ${chasePlayer.cameraCalls}"
+    }
     check(chasePlayer.cameraCalls.last() == "cameraReset(20)") { "camera not handed back: ${chasePlayer.cameraCalls}" }
     check("setAnimPaused(true)" in anonNpc.actions && "releaseMovement()" in sakikoNpc.actions) {
         "tableau/hand-back missing: ${anonNpc.actions} / ${sakikoNpc.actions}"
@@ -1123,6 +1126,10 @@ class FakePlayer(private val name: String) {
 
     fun cameraTrack(actor: FakeNpc, ticks: Int) {
         cameraCalls += "cameraTrack(${actor.getDisplayName()},$ticks)"
+    }
+
+    fun cameraAttach(actor: FakeNpc, ticks: Int) {
+        cameraCalls += "cameraAttach(${actor.getDisplayName()},$ticks)"
     }
 
     fun cameraReset(ticks: Int) {

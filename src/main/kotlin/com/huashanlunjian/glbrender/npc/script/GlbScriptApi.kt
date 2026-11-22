@@ -775,6 +775,25 @@ class GlbScriptPlayer(@get:JvmSynthetic internal val entity: Player) {
     }
 
     /**
+     * Possesses [actor]: the camera sits at its eyes and aims along its head, following both every frame — a true
+     * first-person shot that walks and turns with the actor. Unlike [cameraTrack], which keeps the eye planted and only
+     * moves the aim, this is what a "view from Anon's eyes" beat means. [ticks] is the glide into the head; end the
+     * possession with [cameraReset] like any other shot. The eye is pushed slightly ahead of the head so the actor's
+     * own model does not fill the frame.
+     */
+    @JvmOverloads
+    fun cameraAttach(actor: GlbScriptNpc, ticks: Int = DEFAULT_CAMERA_TICKS) {
+        val target = actor.npc
+        if (target.level() !== entity.level() || target.isRemoved) return
+        sendCamera(
+            ScriptCameraPacket(
+                ScriptCameraPacket.MODE_ATTACH, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                target.id, clampCameraTicks(ticks),
+            ),
+        )
+    }
+
+    /**
      * Sets this player's field of view (zoom) and holds it; [ticks] is the fade length, 0 snaps. Usable with or
      * without a shot. Below ~30° reads as a telescope, above ~100° as a wide lens; the range is 10..170.
      */

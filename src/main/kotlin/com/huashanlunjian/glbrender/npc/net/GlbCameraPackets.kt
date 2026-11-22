@@ -40,6 +40,12 @@ data class ScriptCameraPacket(
         /** Glides back to the vanilla third/first-person camera and hands control back. */
         const val MODE_RESET = 2
 
+        /**
+         * Possesses the entity [entityId]: the eye and the aim follow its head every frame, so the shot is a true
+         * first-person view that keeps moving with the actor. The coordinates are unused.
+         */
+        const val MODE_ATTACH = 3
+
         const val NO_ENTITY = -1
 
         /** Upper bound on a single glide (10 s). Scripts can chain shots for a longer move. */
@@ -76,8 +82,9 @@ data class ScriptCameraPacket(
 
         fun handleClient(packet: ScriptCameraPacket, context: IPayloadContext) {
             // Reject nonsense before it reaches the camera: a non-finite eye would poison every later interpolation.
-            if (packet.mode !in MODE_SET..MODE_RESET) return
-            if (packet.mode != MODE_RESET && !packet.hasFiniteTarget()) return
+            if (packet.mode !in MODE_SET..MODE_ATTACH) return
+            if (packet.mode == MODE_ATTACH && packet.entityId == NO_ENTITY) return
+            if (packet.mode != MODE_RESET && packet.mode != MODE_ATTACH && !packet.hasFiniteTarget()) return
             context.enqueueWork { GlbNpcClientHooks.applyCamera?.invoke(packet) }
         }
 

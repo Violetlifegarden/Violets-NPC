@@ -37,6 +37,9 @@ object GlbCameraController {
     private var toPosition = Vec3.ZERO
     private var toLook = Vec3.ZERO
     private var trackId = ScriptCameraPacket.NO_ENTITY
+
+    /** Possessed entity (MODE_ATTACH). While set, the eye and the aim are re-read from its head every frame. */
+    private var attachId = ScriptCameraPacket.NO_ENTITY
     private var startNanos = 0L
     private var durationNanos = 0L
 
@@ -81,6 +84,7 @@ object GlbCameraController {
             startGlide(lastPosition, lastLook, durationOf(packet.ticks))
             resetting = true
             trackId = ScriptCameraPacket.NO_ENTITY
+            attachId = ScriptCameraPacket.NO_ENTITY
             if (packet.ticks <= 0) release()
             return
         }
@@ -99,15 +103,24 @@ object GlbCameraController {
         boundLevel = Minecraft.getInstance().level
         // A new shot re-evaluates clearance from scratch; the raycast below snaps it in on the very first frame.
         obstacleFraction = 1.0
-        if (packet.mode == ScriptCameraPacket.MODE_TRACK) {
+        if (packet.mode == ScriptCameraPacket.MODE_ATTACH) {
+            // Possession has no fixed target: render() re-reads the actor's eyes and head every frame. The glide only
+            // supplies the entry move, so the shot keeps following the actor while it walks or turns.
+            attachId = packet.entityId
+            trackId = ScriptCameraPacket.NO_ENTITY
+            toPosition = startPosition
+            toLook = lastLook
+        } else if (packet.mode == ScriptCameraPacket.MODE_TRACK) {
             // Tracking holds the eye where it is and only glides the aim onto the actor, so it never fights a
             // preceding cameraTo move.
             toPosition = startPosition
             trackId = packet.entityId
+            attachId = ScriptCameraPacket.NO_ENTITY
             toLook = resolveTrackedEye(packet) ?: Vec3(packet.lookX, packet.lookY, packet.lookZ)
         } else {
             toPosition = Vec3(packet.x, packet.y, packet.z)
             trackId = ScriptCameraPacket.NO_ENTITY
+            attachId = ScriptCameraPacket.NO_ENTITY
             toLook = Vec3(packet.lookX, packet.lookY, packet.lookZ)
         }
     }
@@ -185,6 +198,19 @@ object GlbCameraController {
             // Glide toward wherever vanilla put the camera this frame, so handing control back is invisible.
             toPosition = vanillaPosition
             toLook = lookPoint(vanillaPosition, vanillaYaw, vanillaPitch)
+        } else if (attachId != ScriptCameraPacket.NO_ENTITY) {
+            // Possession: the eye is the actor's eyes and the aim is its head direction, re-read every frame. The eye
+            // is pushed forward along that direction so the actor's own model does not fill the frame.
+            val target = Minecraft.getInstance().level?.getEntity(attachId)
+            if (target == null || target.isRemoved) {
+                // Unloaded or removed mid-shot: never leave the player staring at a frozen point.
+                release()
+                return null
+            }
+            val eye = target.getEyePosition(partialTick)
+            val view = target.getViewVector(partialTick)
+            toPosition = eye.add(view.scale(ATTACH_EYE_OFFSET))
+            toLook = toPosition.add(view.scale(ATTACH_LOOK_AHEAD))
         } else if (trackId != ScriptCameraPacket.NO_ENTITY) {
             Minecraft.getInstance().level?.getEntity(trackId)?.let { toLook = it.getEyePosition(partialTick) }
         }
@@ -196,8 +222,9 @@ object GlbCameraController {
         }
         val eased = GlbCameraMath.ease(progress)
         var position = fromPosition.lerp(toPosition, eased)
-        // Never let the glide put the camera inside a wall; a reset is exempt (it is heading back to vanilla).
-        if (!resetting) position = avoidObstacles(player, position)
+        // Never let the glide put the camera inside a wall; a reset is exempt (it is heading back to vanilla). A
+        // possessed shot is exempt too: the player->shot raycast would drag the camera back across the map.
+        if (!resetting && attachId == ScriptCameraPacket.NO_ENTITY) position = avoidObstacles(player, position)
         val look = fromLook.lerp(toLook, eased)
         lastPosition = position
         lastLook = look
@@ -210,6 +237,7 @@ object GlbCameraController {
         active = false
         resetting = false
         trackId = ScriptCameraPacket.NO_ENTITY
+        attachId = ScriptCameraPacket.NO_ENTITY
         durationNanos = 0L
         fovActive = false
         rollActive = false
@@ -350,4 +378,10 @@ object GlbCameraController {
 
     /** Fraction of full extension regained per second once the path is clear. */
     private const val OBSTACLE_RECOVERY_PER_SECOND = 2.5
+
+    /** A possessed eye sits this far in front of the actor's head so its own model does not fill the frame. */
+    private const val ATTACH_EYE_OFFSET = 0.45
+
+    /** The possessed shot aims at a point this far along the actor's head direction. */
+    private const val ATTACH_LOOK_AHEAD = 4.0
 }

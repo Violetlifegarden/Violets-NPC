@@ -11,9 +11,9 @@
 //
 // 分镜（tick = 1/20 秒；总长约 28 秒）：
 //   第 1 场 0–55     侧向全景，祥子从 16 格远处冲刺追到爱音面前 2.2 格
-//   第 2 场 55–230   爱音视角，对白三句
+//   第 2 场 55–230   爱音视角（cameraAttach 附身：机位每帧贴住爱音的眼睛和头部朝向），对白三句
 //   第 3 场 230–285  切远处固定机位，爱音向右侧逃跑 2 秒，祥子追
-//   第 4 场 285–455  爱音视角，开打：祥子每 12 tick 一拳，爱音每 24 tick 一拳（正好快一倍）
+//   第 4 场 285–455  爱音视角附身，开打：祥子每 12 tick 一拳，爱音每 24 tick 一拳（正好快一倍）
 //   第 5 场 455–620  切两人头顶俯视，爱音开启「布拉克克」：暗色 + 自发光 + 变大 + 魂烟
 //   第 6 场 620–690  侧面主镜位定格，交还视角与移动
 //
@@ -104,16 +104,6 @@ function play(player) {
         return s === "arrived" || s === "blocked";
     }
 
-    // 眼点从演员头部中心沿视线前移 0.45 格：留在头部中心会看到模型内壁。
-    function eyeShot(who, target, ticks) {
-        var dx = target.getX() - who.getX(), dz = target.getZ() - who.getZ();
-        var d = Math.sqrt(dx * dx + dz * dz);
-        var ox = d > 0.001 ? dx / d * 0.45 : 0;
-        var oz = d > 0.001 ? dz / d * 0.45 : 0;
-        player.cameraTo(who.getX() + ox, who.getY() + 1.55, who.getZ() + oz,
-            target.getX(), target.getY() + 1.45, target.getZ(), ticks);
-    }
-
     function finish(text) {
         if (!running) return;
         if (activeScene !== null) activeScene.stop();
@@ -151,7 +141,7 @@ function play(player) {
         sakiko.setSprint(false);
         anon.faceActor(sakiko, 10);
         sakiko.faceActor(anon, 10);
-        eyeShot(anon, sakiko, 8);
+        player.cameraAttach(anon, 8);
         player.cameraFov(62, 8);
         line(sakiko, "爱音，还我168亿美刀！", 55);
         scene.after(55, function () {
@@ -187,7 +177,7 @@ function play(player) {
         sakiko.setSprint(false);
         anon.faceActor(sakiko, 4);
         sakiko.faceActor(anon, 4);
-        eyeShot(anon, sakiko, 6);
+        player.cameraAttach(anon, 6);
         player.cameraFov(70, 6);
         player.cameraRoll(-5, 6);
         line(anon, "Oh no 丰川祥子你不要开挂呀！ no！", 55);
