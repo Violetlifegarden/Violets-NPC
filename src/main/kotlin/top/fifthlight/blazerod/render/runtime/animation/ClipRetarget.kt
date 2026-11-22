@@ -18,16 +18,19 @@ import top.fifthlight.blazerod.render.api.resource.RenderScene
  * hierarchy.
  *
  * Channels bind by node id, then node name, then humanoid tag (same order as [AnimationLoader]), which is how a rig
- * carrying the standard Mixamo names plays clips baked on another Mixamo rig. Non-rotation channels are kept only
- * for clips authored on this rig: translations are in the authoring rig's units and scale.
+ * carrying the standard Mixamo names plays clips baked on another Mixamo rig. Translation channels are retargeted
+ * too: their displacement is carried into the target's units and parent space, because a fall authored on the
+ * library rig has to bring a shorter rig down to its own floor, not stay at library hip height.
  */
 object ClipRetarget {
     fun bind(scene: RenderScene, animation: Animation, sourceScene: Scene): AnimationItemImpl {
         if (authoredOn(scene, animation)) {
             return AnimationItemImpl.load(scene, animation)
         }
-        val rotations = animation.channels.filter { it.type == AnimationChannel.Type.Rotation }
-        return AnimationItemImpl.load(scene, RotationChannels(animation, rotations), sourceScene)
+        val retargeted = animation.channels.filter {
+            it.type == AnimationChannel.Type.Rotation || it.type == AnimationChannel.Type.Translation
+        }
+        return AnimationItemImpl.load(scene, RetargetedChannels(animation, retargeted), sourceScene)
     }
 
     private fun authoredOn(scene: RenderScene, animation: Animation) = animation.channels.any { channel ->
@@ -35,7 +38,7 @@ object ClipRetarget {
         node.targetNode?.id?.let { scene.nodeIdMap.containsKey(it) } == true
     }
 
-    private class RotationChannels(
+    private class RetargetedChannels(
         private val original: Animation,
         override val channels: List<AnimationChannel<*, *>>,
     ) : Animation {

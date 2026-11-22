@@ -35,12 +35,15 @@ import top.fifthlight.blazerod.render.runtime.node.RenderNodeImpl
  */
 class RetargetPlan internal constructor(
     private val entries: List<Entry>,
+    private val translations: List<TranslationEntry>,
     /** Entry indices ordered source-parent first, for the source forward kinematics. */
     private val sourceOrder: IntArray,
     /** Entry indices ordered target-parent first, for solving locals against the target hierarchy. */
     private val solveOrder: IntArray,
     private val alignment: Quaternionf,
 ) {
+    private val alignmentConjugate = Quaternionf(alignment).conjugate()
+
     internal class Entry(
         val channelIndex: Int,
         /** Nearest driven source ancestor entry, or -1 when the chain above this bone stays at rest. */
@@ -59,6 +62,28 @@ class RetargetPlan internal constructor(
         val targetParentRatio: Quaternionf,
         /** Rest world orientation of the actual parent when there is no driven ancestor above it. */
         val targetParentRest: Quaternionf,
+        /** Source rest world orientation, for bones whose full orientation delta is being transferred. */
+        val sourceRestWorld: Quaternionf,
+        /**
+         * Root bones carry their full rotation delta, including the twist about the aim axis: swing alone cannot
+         * tell a body landing on its back from one landing face down, and every other bone inherits the roll
+         * through the hierarchy. Limbs keep swing-only so their authored rolls survive cross-rig playback.
+         */
+        val fullDelta: Boolean,
+    )
+
+    internal class TranslationEntry(
+        val channelIndex: Int,
+        /** The target rig's rest translation for the same node. */
+        val targetRest: Vector3f,
+        /** Source rest translation, subtracted from the sampled value to get a displacement. */
+        val sourceRest: Vector3f,
+        /** Source parent rest rotation, for taking the displacement from parent space into source world. */
+        val sourceParentWorld: Quaternionf,
+        /** Target parent rest rotation, for putting the aligned displacement back into parent space. */
+        val targetParentWorld: Quaternionf,
+        /** Target/Source rest segment length ratio: the displacement in the target rig's own units. */
+        val scale: Float,
     )
 
     internal class Scratch(size: Int) {
@@ -67,6 +92,10 @@ class RetargetPlan internal constructor(
         val parent = Quaternionf()
         val swing = Quaternionf()
         val wanted = Vector3f()
+        val delta = Quaternionf()
+        val aligned = Quaternionf()
+        val translation = Vector3f()
+        val parentInverse = Quaternionf()
     }
 
     internal fun createScratch() = Scratch(entries.size)
@@ -87,11 +116,19 @@ class RetargetPlan internal constructor(
         val swing = scratch.swing
         for (index in solveOrder) {
             val entry = entries[index]
-            wanted.set(entry.sourceAimLocal)
-            sourceWorld[index].transform(wanted)
-            alignment.transform(wanted)
-            swing.rotationTo(entry.targetAimRest, wanted)
-            val desired = targetWorld[index].set(swing).mul(entry.targetRestWorld)
+            val desired = targetWorld[index]
+            if (entry.fullDelta) {
+                // world delta from the source rest, then re-expressed in the target's world frame
+                scratch.delta.set(entry.sourceRestWorld).conjugate().premul(sourceWorld[index]).normalize()
+                scratch.aligned.set(alignment).mul(scratch.delta).mul(alignmentConjugate).normalize()
+                desired.set(scratch.aligned).mul(entry.targetRestWorld)
+            } else {
+                wanted.set(entry.sourceAimLocal)
+                sourceWorld[index].transform(wanted)
+                alignment.transform(wanted)
+                swing.rotationTo(entry.targetAimRest, wanted)
+                desired.set(swing).mul(entry.targetRestWorld)
+            }
             val parentWorld = if (entry.targetParentEntry >= 0) {
                 scratch.parent.set(targetWorld[entry.targetParentEntry]).mul(entry.targetParentRatio)
             } else {
@@ -99,6 +136,16 @@ class RetargetPlan internal constructor(
             }
             val local = pendingValues[entry.channelIndex] as Quaternionf
             local.set(parentWorld).conjugate().mul(desired).normalize()
+        }
+
+        for (entry in translations) {
+            val value = pendingValues[entry.channelIndex] as Vector3f
+            val delta = scratch.translation.set(value).sub(entry.sourceRest)
+            entry.sourceParentWorld.transform(delta)
+            alignment.transform(delta)
+            delta.mul(entry.scale)
+            scratch.parentInverse.set(entry.targetParentWorld).conjugate().transform(delta)
+            value.set(entry.targetRest).add(delta)
         }
     }
 
@@ -202,7 +249,7 @@ class RetargetPlan internal constructor(
                     val world = parentWorld.mul(local, Quaternionf())
                     val localPosition = node.transform?.getTranslation(Vector3f()) ?: Vector3f()
                     val position = parentWorld.transform(localPosition, Vector3f()).add(parentPosition)
-                    sourceNodes[node.id] = SourceNode(node.name, local, world, position, parentId, depth)
+                    sourceNodes[node.id] = SourceNode(node.name, local, world, localPosition, position, parentId, depth)
                     collect(node.children, world, position, node.id, depth + 1)
                 }
             }
@@ -335,6 +382,8 @@ class RetargetPlan internal constructor(
                     targetParentEntry = targetParentEntry,
                     targetParentRatio = parentRatio,
                     targetParentRest = parentRest,
+                    sourceRestWorld = Quaternionf(bone.node.world),
+                    fullDelta = bone.tag == HumanoidTag.HIPS,
                 )
             }
 
@@ -366,8 +415,34 @@ class RetargetPlan internal constructor(
                     .normalize()
             }
 
+            val translations = ArrayList<TranslationEntry>()
+            channels.forEachIndexed { index, channel ->
+                val translation = channel as? AnimationChannelItem.TranslationItem ?: return@forEachIndexed
+                val data = (translation.channel as AnimationChannel<*, *>).typeData
+                        as? AnimationChannel.Type.TransformData ?: return@forEachIndexed
+                val node = data.node.targetNode ?: return@forEachIndexed
+                val sourceNode = sourceNodes[node.id] ?: return@forEachIndexed
+                val targetIndex = translation.targetNodeIndex ?: return@forEachIndexed
+                val targetNode = target.nodes[targetIndex]
+                val targetRestLocal = targetNode.absoluteTransform
+                    ?.let { Vector3f().also(it::getTranslation) } ?: Vector3f()
+                val sourceLength = sourceNode.localPosition.length()
+                translations.add(
+                    TranslationEntry(
+                        channelIndex = index,
+                        targetRest = targetRestLocal,
+                        sourceRest = Vector3f(sourceNode.localPosition),
+                        sourceParentWorld = sourceNode.parent?.let(sourceNodes::get)?.world?.let(::Quaternionf)
+                            ?: Quaternionf(),
+                        targetParentWorld = targetRestWorld(targetNode.parent),
+                        scale = if (sourceLength > 1e-4f) targetRestLocal.length() / sourceLength else 1f,
+                    ),
+                )
+            }
+
             return RetargetPlan(
                 entries = entries,
+                translations = translations,
                 sourceOrder = entries.indices.sortedBy { driven[it].node.depth }.toIntArray(),
                 solveOrder = entries.indices.sortedBy { targetDepthOf(targetNodeOf(it)) }.toIntArray(),
                 alignment = alignment,
@@ -379,6 +454,7 @@ class RetargetPlan internal constructor(
         val name: String?,
         val local: Quaternionf,
         val world: Quaternionf,
+        val localPosition: Vector3f,
         val position: Vector3f,
         val parent: NodeId?,
         val depth: Int,
