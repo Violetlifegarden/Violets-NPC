@@ -104,6 +104,10 @@ function play(player) {
         return s === "arrived" || s === "blocked";
     }
 
+    function round(v) {
+        return Math.round(v * 100) / 100;
+    }
+
     function finish(text) {
         if (!running) return;
         if (activeScene !== null) activeScene.stop();
@@ -139,6 +143,8 @@ function play(player) {
     // ---- 第 2 场：爱音视角，三句对白 ----
     function arrival() {
         sakiko.setSprint(false);
+        player.sendMessage("[168] 第 1 场结束：祥子 state=" + sakiko.getMoveState() +
+            " 残差=" + round(sakiko.getMoveError()) + " 格");
         anon.faceActor(sakiko, 10);
         sakiko.faceActor(anon, 10);
         player.cameraAttach(anon, 8);
@@ -155,7 +161,9 @@ function play(player) {
 
     // ---- 第 3 场：远处固定机位，爱音逃跑 2 秒 ----
     function escape() {
-        var ex = anon.getX() + rx * 7, ez = anon.getZ() + rz * 7;
+        // 终点放远（14 格）：停跑由 40 tick 的剧本节拍决定，不靠"走到终点"提前结束。
+        var ex = anon.getX() + rx * 14, ez = anon.getZ() + rz * 14;
+        var sx = anon.getX(), sz = anon.getZ();
         var cx = (anon.getX() + ex) / 2, cz = (anon.getZ() + ez) / 2;
         player.cameraTo(cx - rx * 9, gy + 5, cz - rz * 9, cx, gy + 1.0, cz, 10);
         player.cameraFov(90, 10);
@@ -164,6 +172,9 @@ function play(player) {
         anon.walkTo(ex, gy, ez, 3.5, 0.8);
         scene.after(40, function () {
             // 剧本：2 秒后停止逃跑；stopMoving 顺带把疾跑标志清掉
+            var dx = anon.getX() - sx, dz = anon.getZ() - sz;
+            player.sendMessage("[168] 第 3 场结束：爱音跑了 " + round(Math.sqrt(dx * dx + dz * dz)) +
+                " 格，state=" + anon.getMoveState());
             anon.stopMoving();
             anon.faceActor(sakiko, 6);
             sakiko.setSprint(true);

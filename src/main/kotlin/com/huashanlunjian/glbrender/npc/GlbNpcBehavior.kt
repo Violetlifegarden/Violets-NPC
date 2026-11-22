@@ -2,6 +2,7 @@ package com.huashanlunjian.glbrender.npc
 
 import net.minecraft.util.Mth
 import net.minecraft.world.entity.Entity
+import net.minecraft.world.level.pathfinder.Path
 import net.minecraft.world.phys.Vec3
 
 /**
@@ -41,7 +42,13 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
     private var repathCooldown = 0
 
     private var arriveSqr = ARRIVE_RADIUS * ARRIVE_RADIUS
-    private var pathIssued = false
+
+    /**
+     * The exact path object this leg installed. Identity matters: `PathNavigation.stop()` (called by any interrupted
+     * AI goal's `stop()`) nulls the navigation's path without the leg being over, while a path that ran to its end
+     * stays installed and reads `isDone`. Comparing the object is the only way to tell those two apart.
+     */
+    private var issuedPath: Path? = null
     private var gotoRetries = 0
     private var blocked = false
 
@@ -183,7 +190,8 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
         val r = if (radius.isFinite()) radius.coerceIn(MIN_ARRIVE_RADIUS, MAX_ARRIVE_RADIUS) else ARRIVE_RADIUS
         arriveSqr = r * r
         resetGoto()
-        pathIssued = npc.navigation.moveTo(point.x, point.y, point.z, this.speed) != null
+        // `PathNavigation.moveTo` returns a boolean in 1.21.1, not a Path; capture the installed path afterwards.
+        issuedPath = if (npc.navigation.moveTo(point.x, point.y, point.z, this.speed)) npc.navigation.path else null
     }
 
     /** Keeps closing in on [entity], standing still once inside the stop distance, until [release] or another verb. */
@@ -244,7 +252,7 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
 
     private fun resetGoto() {
         repathCooldown = 0
-        pathIssued = false
+        issuedPath = null
         gotoRetries = 0
         blocked = false
         arriveError = 0.0
@@ -405,9 +413,14 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
     }
 
     /**
-     * A leg ends on whichever comes first: the NPC is inside the requested radius, or the route it was given ran out.
+     * A leg ends on whichever comes first: the NPC is inside the requested radius, or the path it was given ran out.
      * The second case is what makes a leg terminate at all — pathfinding stops at a node centre, so a tight radius can
      * be unreachable even on flat ground, and re-issuing the same route forever would leave the scene waiting.
+     *
+     * "The path is gone" alone does not mean the leg ended: an AI goal interrupted by the claim calls
+     * `navigation.stop()` in its own `stop()`, on the tick after the claim, which would otherwise cancel a leg that
+     * just started. Only a path that is still installed and has reached its end counts as finished; a missing path is
+     * put back.
      */
     private fun maintainGoto() {
         val target = target ?: return
@@ -420,14 +433,19 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
             return
         }
         if (npc.navigation.isInProgress) return
-        if (pathIssued) {
-            finishGoto(target)
-            return
+        val issued = issuedPath
+        if (issued != null) {
+            if (npc.navigation.path === issued) {
+                // Still installed and no longer in progress: the path walked itself out at a node centre.
+                finishGoto(target)
+                return
+            }
+            // Erased (or replaced) before it could run — re-issue below instead of calling the leg finished.
+            issuedPath = null
         }
-        val path = npc.navigation.moveTo(target.x, target.y, target.z, speed)
-        if (path == null) {
-            // No route at all. Retry a few times (a chunk may still be loading), then give up loudly rather than
-            // recomputing a failing path every tick for the rest of the scene.
+        if (!npc.navigation.moveTo(target.x, target.y, target.z, speed)) {
+            // No route at all. Retry a few times (a chunk may still be loading, or a goal may still be settling),
+            // then give up loudly rather than recomputing a failing path every tick for the rest of the scene.
             if (++gotoRetries >= MAX_GOTO_RETRIES) {
                 blocked = true
                 arriveError = Math.sqrt(npc.distanceToSqr(target))
@@ -439,7 +457,7 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
             }
             return
         }
-        pathIssued = true
+        issuedPath = npc.navigation.path
         // A route that is already done means the NPC is standing on the destination node.
         if (npc.navigation.isDone) finishGoto(target)
     }
@@ -447,7 +465,7 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
     private fun finishGoto(target: Vec3) {
         arriveError = Math.sqrt(npc.distanceToSqr(target))
         this.target = null
-        pathIssued = false
+        issuedPath = null
         gotoRetries = 0
         if (npc.navigation.isInProgress) npc.navigation.stop()
         advanceRoute()
