@@ -687,7 +687,7 @@ fun main() {
 
     // The 168-million chase: the first world script written as a performance script instead of a feature demo. Running
     // its whole shot list headlessly proves every beat marshals: cross-NPC casting, staging from the audience's yaw,
-    // sprint legs, arrival-gated cuts, two blow tempos, the power-up render intents, and handing the camera back.
+    // sprint legs, arrival-gated cuts, two blow tempos, the synchronized tackle pair, and handing the camera back.
     val chasePath = java.nio.file.Paths.get("examples/scripts/chase_168.js")
     check(java.nio.file.Files.isRegularFile(chasePath)) { "chase scene missing at ${chasePath.toAbsolutePath()}" }
     val anonNpc = FakeNpc("千早爱音").apply { hp = 1.0e9 }
@@ -725,9 +725,16 @@ fun main() {
     check(sakikoHits >= anonHits * 2 - 1 && anonHits >= 4) {
         "attack cadence is not 2:1 (sakiko=$sakikoHits anon=$anonHits)"
     }
-    check(anonNpc.actions.any { it.startsWith("setTint(") } &&
-        "setGlow(true)" in anonNpc.actions && "setScale(1.15)" in anonNpc.actions) {
-        "power-up render intents missing: ${anonNpc.actions}"
+    check("playClip(tackle_face_down,once)" in anonNpc.actions &&
+        "playClip(tackled_on_back,once)" in sakikoNpc.actions &&
+        "syncClip(0.0)" in anonNpc.actions && "syncClip(0.0)" in sakikoNpc.actions) {
+        "the tackle pair never played in sync: ${anonNpc.actions} / ${sakikoNpc.actions}"
+    }
+    check("setGroundOffset(0.34)" in anonNpc.actions && "setGroundOffset(0.0)" in anonNpc.actions) {
+        "the tackler is not stacked on the victim, or the lift was never cleared: ${anonNpc.actions}"
+    }
+    check("clearClip()" in anonNpc.actions && "clearClip()" in sakikoNpc.actions) {
+        "forced clips were not handed back at the end card: ${anonNpc.actions} / ${sakikoNpc.actions}"
     }
     check("perform(dash_leap)" in sakikoNpc.actions) { "the lunge never happened: ${sakikoNpc.actions}" }
     check(sakikoNpc.actions.count { it.startsWith("walkTo(") } >= 8) {

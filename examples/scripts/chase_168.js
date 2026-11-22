@@ -9,17 +9,24 @@
 //   Stats·Knockback      = 2.0 —— 打斗位移由脚本编排（推搡/突进），关掉原版击退免得起冲突
 //   Advanced·Script 关掉       —— 不让单 NPC 脚本插手
 //
-// 分镜（tick = 1/20 秒；总长约 32 秒）：
+// 分镜（tick = 1/20 秒；总长约 28 秒）：
 //   第 1 场 0–55     侧向全景（形心对焦），祥子从 16 格远处冲刺追到爱音面前 2.2 格
 //   第 2 场 55–230   爱音视角（cameraAttach 附身），对白三句
 //   第 3 场 230–285  切远处固定机位（形心对焦），爱音向右侧逃跑 2 秒，祥子追
 //   第 4 场 285–475  侧向主镜位（形心对焦）两人推搡互殴：祥子 11 tick 一拳、爱音 22 tick 一拳，
 //                    每 16 tick 一方压上另一方后撤，36 tick 处祥子一次 dash_leap 突进；
 //                    70 tick 后切回爱音视角，挨打时镜头横滚抖动，对白两句
-//   第 5 场 475–640  头顶俯视（形心对焦），爱音开启「布拉克克」：暗色 + 自发光 + 变大 + 魂烟
-//   第 6 场 640–710  侧面主镜位（形心对焦）定格，交还视角与移动
+//   第 5 场 475–555  扑倒：切侧向低机位，爱音与祥子卡到 0.75 格面对面，两人同步播放
+//                    tackle_face_down / tackled_on_back；0.7 秒处撞击特效、爱音被抬到祥子身上、
+//                    祥子「WTF！NO！」；2.4 秒时两人已经倒地，定格
+//   第 6 场 555–605  侧俯机位拍叠住的两具身体，交还视角与移动
 //
 // 跑速 3.5 是按 arms.glb 的 run clip 地面速度反推的；若看起来打滑就调小，走起来太慢就调大。
+//
+// 扑倒的两个动作由 Kimodo（somaskel77）生成，tools/kimodo_retarget.py 以动作第 0 帧为参照
+// swing + 全量旋转增量重定向进 arms.glb；受害者的后移量烘成 30%，这样爱音从 0.75 格起手
+// 扑过去正好压在她身上。借库的 NPC 模型（PMX/GLB）会自动从 arms.glb 重定向这两个 clip，
+// 落地高度和髋部翻滚也一并带过去。
 
 var running = false;
 var activeScene = null;
@@ -115,9 +122,9 @@ function play(player) {
         if (activeScene !== null) activeScene.stop();
         anon.setAnimPaused(false);
         sakiko.setAnimPaused(false);
-        anon.clearTint();
-        anon.setGlow(false);
-        anon.clearScale();
+        anon.clearClip();
+        sakiko.clearClip();
+        anon.setGroundOffset(0);
         anon.clearFace();
         sakiko.clearFace();
         anon.releaseMovement();
@@ -280,46 +287,69 @@ function play(player) {
             scene.cancel(pushFlip);
             player.sendMessage("[168] 交手（命中/出手）：祥子 " + sakikoHits + "/" + sakikoSwings +
                 "，爱音 " + anonHits + "/" + anonSwings);
-            powerUp();
+            tackle();
         });
     }
 
-    // ---- 第 5 场：头顶俯视，开启布拉克克 ----
-    function powerUp() {
-        var ax = anon.getX(), ay = anon.getY(), az = anon.getZ();
-        var kx = sakiko.getX(), kz = sakiko.getZ();
-        var cx = (ax + kx) / 2, cz = (az + kz) / 2;
-        player.cameraFrame(cx - rx * 2, ay + 7, cz - rz * 2, [anon, sakiko], 14);
-        player.cameraFov(85, 14);
-        player.cameraRoll(0, 14);
-        line(anon, "丰川祥子你完蛋啦，看我开启布拉克克！", 70);
-        scene.after(25, function () {
-            anon.setTint(0x303040);
-            anon.setGlow(true);
-            anon.setScale(1.15);
-            anon.particles("soul", 40, 1.2, 0.15);
-            anon.particles("smoke", 30, 1.0, 0.05);
-            sakiko.flash(0xFFFFFF, 10);
-            sakiko.particles("crit", 24, 0.9, 0.1);
-            sakiko.walkTo(ax - rx * 3.2, ay, az - rz * 3.2, 1.6, 0.6);
-        });
-        scene.after(70, function () {
-            line(sakiko, "WTF！NO！", 70);
-        });
-        scene.after(150, endShot);
-    }
+    // ---- 第 5 场：扑倒 —— 爱音把祥子按倒在地 ----
+    function tackle() {
+        // 卡位：祥子留在原地，爱音站到她正前方 0.75 格，两人面对面。
+        var dx = anon.getX() - sakiko.getX(), dz = anon.getZ() - sakiko.getZ();
+        var d = Math.sqrt(dx * dx + dz * dz);
+        if (d < 0.05) { dx = fx; dz = fz; d = 1; }
+        var ux = dx / d, uz = dz / d;
+        var sx = sakiko.getX(), sz = sakiko.getZ(), ty = sakiko.getY();
+        var ax = sx + ux * 0.75, az = sz + uz * 0.75;
+        anon.teleport(ax, ty, az);
+        anon.stopMoving();
+        sakiko.stopMoving();
+        anon.setSprint(false);
+        sakiko.setSprint(false);
+        anon.faceActor(sakiko, 0);
+        sakiko.faceActor(anon, 0);
 
-    // ---- 第 6 场：侧面主镜位，定格收场 ----
-    function endShot() {
-        var ax = anon.getX(), ay = anon.getY(), az = anon.getZ();
-        var kx = sakiko.getX(), kz = sakiko.getZ();
-        var cx = (ax + kx) / 2, cz = (az + kz) / 2;
-        player.cameraFrame(cx - rx * 7, ay + 3.5, cz - rz * 7, [anon, sakiko], 24);
-        player.cameraFov(75, 24);
-        player.cameraRoll(0, 24);
-        anon.setAnimPaused(true);
-        sakiko.setAnimPaused(true);
-        scene.after(30, function () {
+        var cx = (ax + sx) / 2, cz = (az + sz) / 2;
+        player.cameraFrame(cx - rx * 5.5, ty + 2.0, cz - rz * 5.5, [anon, sakiko], 12);
+        player.cameraFov(82, 12);
+        player.cameraRoll(-4, 12);
+        player.sendMessage("[168] 第 5 场：扑倒（低机位，形心对焦）。");
+        line(anon, "丰川祥子，你完蛋啦——看我扑倒你！", 50);
+
+        // 两人同 tick 起播同一时刻，clip 自带根位移与倒地翻滚；祥子的落地高度由借库重定向带过去。
+        anon.playClip("tackle_face_down", "once");
+        sakiko.playClip("tackled_on_back", "once");
+        anon.syncClip(0);
+        sakiko.syncClip(0);
+
+        // 约 0.7 秒后撞上：闪白、尘土、镜头一震，爱音被抬到祥子身上（只抬模型，不动实体）。
+        scene.after(14, function () {
+            if (!running) return;
+            anon.flash(0xFFFFFF, 4);
+            sakiko.flash(0xFFFFFF, 8);
+            anon.particles("crit", 16, 0.6, 0.1);
+            sakiko.particles("crit", 12, 0.7, 0.1);
+            sakiko.particles("smoke", 24, 1.0, 0.05);
+            anon.setGroundOffset(0.2);
+            player.cameraRoll(3, 2);
+            player.cameraFov(74, 4);
+            line(sakiko, "WTF！NO！", 60);
+        });
+        scene.after(26, function () {
+            if (!running) return;
+            anon.setGroundOffset(0.34);
+        });
+
+        // 2.4 秒：两人已经倒地，定格，切到能从侧面看清叠住姿势的机位。
+        scene.after(48, function () {
+            if (!running) return;
+            anon.setAnimPaused(true);
+            sakiko.setAnimPaused(true);
+            player.cameraTo(cx - rx * 4.5, ty + 2.6, cz - rz * 4.5, cx, ty + 0.5, cz, 18);
+            player.cameraFov(72, 18);
+            player.cameraRoll(0, 18);
+            player.sendMessage("[168] 第 5 场结束：爱音压住祥子（tackle_face_down / tackled_on_back）。");
+        });
+        scene.after(78, function () {
             finish("完。视角与移动已交还。");
         });
     }
@@ -332,9 +362,9 @@ function death(event) {
     if (activeScene !== null) activeScene.stop();
     anon.setAnimPaused(false);
     sakiko.setAnimPaused(false);
-    anon.clearTint();
-    anon.setGlow(false);
-    anon.clearScale();
+    anon.clearClip();
+    sakiko.clearClip();
+    anon.setGroundOffset(0);
     anon.releaseMovement();
     sakiko.releaseMovement();
     if (director !== null) {
