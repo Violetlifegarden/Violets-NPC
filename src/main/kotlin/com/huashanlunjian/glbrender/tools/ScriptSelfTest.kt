@@ -685,6 +685,56 @@ fun main() {
         "scene did not reach its last beat: ${movePlayer.messages}"
     }
 
+    // The 168-million chase: the first world script written as a performance script instead of a feature demo. Running
+    // its whole shot list headlessly proves every beat marshals: cross-NPC casting, staging from the audience's yaw,
+    // sprint legs, arrival-gated cuts, two blow tempos, the power-up render intents, and handing the camera back.
+    val chasePath = java.nio.file.Paths.get("examples/scripts/chase_168.js")
+    check(java.nio.file.Files.isRegularFile(chasePath)) { "chase scene missing at ${chasePath.toAbsolutePath()}" }
+    val anonNpc = FakeNpc("千早爱音").apply { hp = 1.0e9 }
+    val sakikoNpc = FakeNpc("丰川祥子").apply { hp = 1.0e9 }
+    val chasePlayer = FakePlayer("Director")
+    val chaseHost = GlbScriptHost(
+        "chase_168.js",
+        GlbScriptEngines.create(GlbScriptEngines.JAVASCRIPT) ?: error("Nashorn could not create an engine"),
+        listOf(java.nio.file.Files.readString(chasePath)),
+        mapOf("cast" to FakeCast(listOf(anonNpc, sakikoNpc))),
+    ) { }
+    chaseHost.fire("interact", FakeInteractEvent(anonNpc, chasePlayer))
+    check(!chaseHost.errored) { "chase script failed on interact: ${anonNpc.actions} / ${chasePlayer.messages}" }
+    repeat(700) {
+        anonNpc.advanceMove()
+        sakikoNpc.advanceMove()
+        chaseHost.tickStage()
+    }
+    check(!chaseHost.errored) { "chase script failed while running: ${anonNpc.actions}" }
+    check(anonNpc.actions.any { it.startsWith("teleport(") } && sakikoNpc.actions.any { it.startsWith("teleport(") }) {
+        "chase did not stage both actors: ${anonNpc.actions} / ${sakikoNpc.actions}"
+    }
+    check("setSprint(true)" in sakikoNpc.actions && "setSprint(false)" in sakikoNpc.actions) {
+        "sakiko never ran: ${sakikoNpc.actions}"
+    }
+    check("setSprint(true)" in anonNpc.actions) { "anon never ran: ${anonNpc.actions}" }
+    check("faceActor(丰川祥子,4)" in anonNpc.actions && "faceActor(千早爱音,4)" in sakikoNpc.actions) {
+        "duelists did not square up: ${anonNpc.actions} / ${sakikoNpc.actions}"
+    }
+    val sakikoHits = sakikoNpc.actions.count { it.startsWith("attack(") }
+    val anonHits = anonNpc.actions.count { it.startsWith("attack(") }
+    check(sakikoHits >= anonHits * 2 - 1 && anonHits >= 4) {
+        "attack cadence is not 2:1 (sakiko=$sakikoHits anon=$anonHits)"
+    }
+    check(anonNpc.actions.any { it.startsWith("setTint(") } &&
+        "setGlow(true)" in anonNpc.actions && "setScale(1.15)" in anonNpc.actions) {
+        "power-up render intents missing: ${anonNpc.actions}"
+    }
+    check(chasePlayer.cameraCalls.size >= 6) { "shot list too short: ${chasePlayer.cameraCalls}" }
+    check(chasePlayer.cameraCalls.last() == "cameraReset(20)") { "camera not handed back: ${chasePlayer.cameraCalls}" }
+    check("setAnimPaused(true)" in anonNpc.actions && "releaseMovement()" in sakikoNpc.actions) {
+        "tableau/hand-back missing: ${anonNpc.actions} / ${sakikoNpc.actions}"
+    }
+    check(chasePlayer.messages.last() == "[168] 完。视角与移动已交还。") {
+        "chase did not reach its end card: ${chasePlayer.messages}"
+    }
+
     // Camera math: the client turns a look point back into the camera's yaw/pitch every frame, so these angles have to
     // match vanilla's convention (yaw 0 = +Z, yaw 90 = -X, pitch positive = down) or every shot is aimed wrong.
     fun anglesTo(dx: Double, dy: Double, dz: Double) = GlbCameraMath.lookAngles(0.0, 0.0, 0.0, dx, dy, dz)
@@ -806,6 +856,10 @@ class FakeNpc(private val name: String) {
     fun stopMoving() {
         actions += "stopMoving()"
         moveState = "hold"
+    }
+
+    fun setSprint(on: Boolean) {
+        actions += "setSprint($on)"
     }
 
     fun releaseMovement() {
@@ -1053,6 +1107,8 @@ class FakePlayer(private val name: String) {
     fun getY(): Double = 64.0
 
     fun getZ(): Double = -2.0
+
+    fun getYaw(): Double = 0.0
 
     fun getHealthFraction(): Double = 0.5
 

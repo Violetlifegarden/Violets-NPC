@@ -363,6 +363,16 @@ class GlbScriptNpc(@get:JvmSynthetic internal val npc: GlbNpc) {
         npc.behavior.hold()
     }
 
+    /**
+     * Runs (`true`) or walks (`false`). This is vanilla's sprinting flag, which is what the animation table's `run`
+     * row tests, so it switches the legs to the run clip; the leg's own [walkTo] speed still decides how fast the
+     * actor actually covers ground. Match the two (a run leg is about 3.5 in `walkTo` for the shipped clip set) or the
+     * feet slide. `stopMoving` and `releaseMovement` put the flag back to walking on their own.
+     */
+    fun setSprint(on: Boolean) {
+        npc.behavior.setSprint(on)
+    }
+
     /** Hands locomotion and look back to the NPC's AI (wander/follow/combat resume). */
     fun releaseMovement() {
         npc.behavior.release()
@@ -694,6 +704,9 @@ class GlbScriptPlayer(@get:JvmSynthetic internal val entity: Player) {
     fun getZ(): Double = entity.z
 
     fun getHealth(): Float = entity.health
+
+    /** Which way the player looks, in degrees (0 = south / +Z, 90 = west / -X) — the axis to stage a scene on. */
+    fun getYaw(): Double = Mth.wrapDegrees(entity.yRot).toDouble()
 
     /** Health as a fraction of max health (`0..1`). */
     fun getHealthFraction(): Double =

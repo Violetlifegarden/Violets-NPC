@@ -207,6 +207,8 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
         clearRoute()
         resetGoto()
         npc.navigation.stop()
+        // A scene that stops a running actor should not leave it jogging in place.
+        npc.isSprinting = false
     }
 
     /** Hands locomotion, look and facing back to the AI, and stops any performance still playing. */
@@ -221,7 +223,23 @@ class GlbNpcBehavior(private val npc: GlbNpc) {
         lookEntity = null
         clearFace()
         // Drop the leftover route so the first AI goal can pick its own without a half-finished leg.
-        if (!npc.level().isClientSide) npc.navigation.stop()
+        if (!npc.level().isClientSide) {
+            npc.navigation.stop()
+            npc.isSprinting = false
+        }
+    }
+
+    /**
+     * Runs (true) or walks (false). Vanilla's sprinting flag is one synced bit and it is exactly what the animation
+     * table's `run` row tests, so this is the whole "run" verb — a mob gains no ground speed from it, the leg's
+     * [speed] still decides that. The claim owns the flag: [hold] and [release] put it back to walking.
+     *
+     * Pair it with a leg speed that matches the run clip's authored pace (about 3.5 modifier for arms.glb), or the
+     * feet slide against the ground.
+     */
+    fun setSprint(on: Boolean) {
+        if (npc.level().isClientSide) return
+        npc.isSprinting = on
     }
 
     private fun resetGoto() {
