@@ -1,0 +1,24 @@
+{
+  "clip": "cross",
+  "purpose": "Parent-frame rotation regression; meshless animation extracts, not renderable NPC models",
+  "files": [
+    {
+      "file": "cross-source.npz",
+      "sha256": "2852478f9d380339d22ded339d1bfe31049baf858bcf02261659d9fcf5c3f3b3",
+      "source": "D:/kimodo/samples/kimodo-soma-rp-v1.2/cross.npz",
+      "source_sha256": "934ce6c61ffe1b3280af6fd6d2042e9b81e0723db9081502d9f270b627fa36e4"
+    },
+    {
+      "file": "cross-corrected.glb",
+      "sha256": "af306059e2d07640dc6ef8488736cda762287b564d675c535702932dfdc1bf97",
+      "source": "run/models/arms.glb",
+      "source_sha256": "ca73df6de670a8a3ba74992cb1435c48880a4a55e03af9f188afe108f28b398d"
+    },
+    {
+      "file": "cross-parentframe-bug.glb",
+      "sha256": "8fb3aad1b713af42fc87fc24d5f366b986275166c8582397aceff3685db3be17",
+      "source": "build/scratch/arms-fight-parentframe-bug.glb",
+      "source_sha256": "76f9c84ff98ddd19dd864061e66e408bbeb5a09fc1348433db17dff0075a3e1a"
+    }
+  ]
+}

@@ -99,7 +99,8 @@ FPS = 30
 
 
 def read_glb(path):
-    data = open(path, "rb").read()
+    with open(path, "rb") as stream:
+        data = stream.read()
     magic, version, _ = struct.unpack("<III", data[:12])
     assert magic == 0x46546C67 and version == 2, path
     off, gltf, binary = 12, None, b""
@@ -256,8 +257,11 @@ def build_clip(gltf, index, pos, rot, local_t, local_r, joints, grot, name, trav
         src_parent = SRC_PARENT.get(src)
         wanted = align @ source_aim(joints[0], src, aim, src_parent)
         have = parent_world @ (quat_to_mat(local_r[index[bone]]) @ aim_local[bone])
-        swing = quat_between(have, wanted)
-        local = quat_mul(swing, local_r[index[bone]])
+        # The swing is a world rotation; it has to be applied to the bone's rest world rotation
+        # before converting back into the parent's frame. Pre-multiplying it onto the local quat
+        # applies it in the parent's frame instead, which only agrees when the parent is upright.
+        desired = quat_to_mat(quat_between(have, wanted)) @ parent_world @ quat_to_mat(local_r[index[bone]])
+        local = mat_to_quat(parent_world.T @ desired)
         local /= np.linalg.norm(local)
         ref_world[bone] = parent_world @ quat_to_mat(local)
 
@@ -287,6 +291,34 @@ def build_clip(gltf, index, pos, rot, local_t, local_r, joints, grot, name, trav
         delta = np.array([delta[0] * travel_scale, delta[1], delta[2] * travel_scale])
         translations.append(hips_rest + scale * (align @ delta))
 
+    # Ground the reference stance. The hips translation is relative to frame 0, so a clip that opens in a
+    # crouch (the kimodo fight sets all do) keeps the target at its standing hips height while the legs
+    # copy the crouch, which leaves the feet hovering. Drop the whole clip by the amount the frame-0 pose
+    # misses the rig's own bind toe height.
+    def lowest_toe(frame):
+        world, position = {}, {}
+        for bone, src, aim, child in BONES:
+            i = index[bone]
+            parent = BONE_PARENT[bone]
+            parent_world = world[parent] if parent else np.eye(3)
+            parent_pos = position[parent] if parent else np.zeros(3)
+            local_offset = translations[frame] if bone == "mixamorig_Hips" else local_t[i]
+            world[bone] = parent_world @ quat_to_mat(quats[bone][frame])
+            position[bone] = parent_pos + parent_world @ local_offset
+        return min(position["mixamorig_LeftToeBase"][1], position["mixamorig_RightToeBase"][1])
+
+    bind_low = min(pos[index["mixamorig_LeftToeBase"]][1],
+                   pos[index["mixamorig_RightToeBase"]][1])
+    drop = bind_low - lowest_toe(0)
+    for p in translations:
+        p[1] += drop
+    # Deeper crouches later in a clip sink further than the frame-0 stance did on the shorter source legs.
+    # Lift the hips per frame by whatever keeps the lower toe at the bind height, never pushing it down.
+    for t in range(frames):
+        deficit = bind_low - lowest_toe(t)
+        if deficit > 0:
+            translations[t][1] += deficit
+
     # Sanity report: skeleton FK at start / middle / end, face normal from chest anatomy.
     report = []
     for t in (0, frames // 2, frames - 1):
@@ -308,9 +340,21 @@ def build_clip(gltf, index, pos, rot, local_t, local_r, joints, grot, name, trav
 
 
 def append_clip(gltf, binary, name, quats, translations):
-    nodes = gltf["nodes"]
-    index = {n.get("name"): i for i, n in enumerate(nodes)}
-    times = (np.arange(len(translations), dtype=np.float32) / FPS).tolist()
+    index = {n.get("name"): i for i, n in enumerate(gltf["nodes"])}
+    values = {(index[bone], "rotation"): quats[bone] for bone in ORDER}
+    values[index["mixamorig_Hips"], "translation"] = translations
+    append_channels(gltf, binary, name, values)
+
+
+def append_channels(gltf, binary, name, values):
+    if any(a.get("name", "").casefold() == name.casefold() for a in gltf.get("animations", [])):
+        raise ValueError(f"Clip already exists: {name}")
+    count = len(next(iter(values.values())))
+    if count < 2 or any(len(v) != count for v in values.values()):
+        raise ValueError("Animation channels must have matching frame counts >= 2")
+    times = (np.arange(count, dtype=np.float32) / FPS).tolist()
+    gltf.setdefault("bufferViews", [])
+    gltf.setdefault("accessors", [])
 
     def add_accessor(values, typ, count):
         payload = np.asarray(values, dtype=np.float32).tobytes()
@@ -329,15 +373,13 @@ def append_clip(gltf, binary, name, quats, translations):
 
     time_acc = add_accessor(times, "SCALAR", len(times))
     samplers, channels = [], []
-    for bone in ORDER:
-        out = add_accessor([v for q in quats[bone] for v in q], "VEC4", len(times))
+    for (node, path), samples in values.items():
+        if path not in ("rotation", "translation") or not 0 <= node < len(gltf["nodes"]):
+            raise ValueError("Unsupported animation target")
+        out = add_accessor(samples, "VEC4" if path == "rotation" else "VEC3", len(times))
         samplers.append({"input": time_acc, "interpolation": "LINEAR", "output": out})
         channels.append({"sampler": len(samplers) - 1,
-                         "target": {"node": index[bone], "path": "rotation"}})
-    trans = add_accessor([v for p in translations for v in p], "VEC3", len(times))
-    samplers.append({"input": time_acc, "interpolation": "LINEAR", "output": trans})
-    channels.append({"sampler": len(samplers) - 1,
-                     "target": {"node": index["mixamorig_Hips"], "path": "translation"}})
+                         "target": {"node": node, "path": path}})
     gltf.setdefault("animations", []).append(
         {"name": name, "channels": channels, "samplers": samplers})
     gltf["buffers"][0]["byteLength"] = len(binary)
@@ -364,10 +406,21 @@ def main():
         if name in existing:
             print(f"clip {name} already in {args.glb}; remove it first", file=sys.stderr)
             sys.exit(1)
-        d = np.load(path)
-        joints = np.asarray(d["posed_joints"], dtype=np.float64)
-        grot = np.asarray(d["global_rot_mats"], dtype=np.float64)
-        assert joints.shape[1] == 77, f"{path}: expected somaskel77, got {joints.shape[1]} joints"
+        existing.add(name)
+        if not name.strip() or not math.isfinite(travel) or travel < 0:
+            raise ValueError(f"Invalid clip specification: {spec}")
+        with np.load(path, allow_pickle=False) as d:
+            joints = np.asarray(d["posed_joints"], dtype=np.float64)
+            grot = np.asarray(d["global_rot_mats"], dtype=np.float64)
+        if joints.ndim != 3 or joints.shape[1:] != (77, 3) or len(joints) < 2:
+            raise ValueError(f"{path}: expected posed_joints (T,77,3), T >= 2; got {joints.shape}")
+        if grot.shape != (len(joints), 77, 3, 3):
+            raise ValueError(f"{path}: global_rot_mats shape does not match posed_joints")
+        if not np.isfinite(joints).all() or not np.isfinite(grot).all():
+            raise ValueError(f"{path}: source contains non-finite values")
+        if (np.max(np.abs(grot @ np.swapaxes(grot, -1, -2) - np.eye(3))) > 1e-3
+                or np.max(np.abs(np.linalg.det(grot) - 1)) > 1e-3):
+            raise ValueError(f"{path}: source matrices are not rotations")
         quats, translations, scale, report = build_clip(
             gltf, index, pos, rot, local_t, local_r, joints, grot, name, travel)
         append_clip(gltf, binary, name, quats, translations)
