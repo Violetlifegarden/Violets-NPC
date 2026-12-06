@@ -1,7 +1,7 @@
 package com.huashanlunjian.glbrender.npc.script
 
 import java.io.PrintWriter
-import java.io.StringWriter
+import java.io.Writer
 import javax.script.Invocable
 import javax.script.ScriptEngine
 
@@ -28,8 +28,20 @@ class GlbScriptHost(
     private val sink: (String) -> Unit = {},
 ) {
     private val missing = HashSet<String>()
-    private val captured = StringWriter()
     private val recent = ArrayDeque<String>()
+    private val pendingOutput = StringBuilder()
+    private val captured = object : Writer() {
+        override fun write(buffer: CharArray, offset: Int, length: Int) {
+            for (index in offset until offset + length) {
+                when (val value = buffer[index]) {
+                    '\r', '\n' -> drain()
+                    else -> pendingOutput.append(value)
+                }
+            }
+        }
+        override fun flush() = Unit
+        override fun close() { drain() }
+    }
     private var evaluated = false
 
     /** This script's shared timeline clock (`stage` in script). Ticked by [GlbNpcScripts.serverTick]. */
@@ -83,17 +95,14 @@ class GlbScriptHost(
         sink("script $name failed: ${t.message ?: t::class.java.name}")
     }
 
-    /** Collects everything the engine wrote since the last call (print/console.log, then the error writer). */
+    // Complete lines must reach observers before the script executes its next command.
     private fun drain() {
-        val text = captured.toString()
-        captured.buffer.setLength(0)
-        if (text.isBlank()) return
-        for (line in text.lineSequence()) {
-            if (line.isBlank()) continue
-            if (recent.size == MAX_LOG) recent.removeFirst()
-            recent.addLast(line)
-            sink(line)
-        }
+        val line = pendingOutput.toString()
+        pendingOutput.setLength(0)
+        if (line.isBlank()) return
+        if (recent.size == MAX_LOG) recent.removeFirst()
+        recent.addLast(line)
+        sink(line)
     }
 
     private fun isMissingFunction(t: Throwable): Boolean =

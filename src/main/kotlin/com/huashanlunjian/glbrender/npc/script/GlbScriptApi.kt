@@ -34,6 +34,8 @@ import net.neoforged.neoforge.network.PacketDistributor
 class GlbScriptNpc(@get:JvmSynthetic internal val npc: GlbNpc) {
     fun getUuid(): String = npc.uuid.toString()
 
+    fun getModelId(): String = npc.modelId.ifEmpty { com.huashanlunjian.glbrender.npc.GlbModels.defaultId.orEmpty() }
+
     fun getDisplayName(): String {
         npc.displayName?.let { return it.string }
         // Unnamed NPC: resolve the type's translation key (the name tag's "GLB NPC") instead of leaking the key.
