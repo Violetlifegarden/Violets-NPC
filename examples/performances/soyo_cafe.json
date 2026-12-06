@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "id": "soyo_cafe",
+  "source": "examples/soyo_route.rpy",
+  "source_sha256": "b3d43b43ca61f82e3de20f55240ec7a75f9e0ba9b4917eb950df0bf39fff8543",
+  "scope": "咖啡店身体表演候选；原对白不改；不生成面部表情，不宣称椅面支撑、纸张接触或游戏画面已通过",
+  "generation": {
+    "model": "kimodo-soma-rp-v1.2",
+    "diffusion_steps": 100,
+    "device": "cuda",
+    "max_attempts_per_asset": 1,
+    "seated_reference": "D:/kimodo/samples/kimodo-soma-rp-v1.2/sit.npz",
+    "import_policy": "generated_upper_body_on_existing_seated_lower_body",
+    "endpoint_blend_seconds": 0.4
+  },
+  "actors": [
+    {
+      "id": "soyo",
+      "name": "长崎素世",
+      "model_id": "soyo_cafe_batch",
+      "base": "build/scratch/soyo-body-20261127/soyo-seat-v2.glb",
+      "scale": 0.2636,
+      "yaw": 180,
+      "bones": {"hips": "センター", "head": "頭", "leftArm": "腕.L", "rightArm": "腕.R", "leftToes": "足先EX.L", "rightToes": "足先EX.R"}
+    },
+    {
+      "id": "anon",
+      "name": "千早爱音",
+      "model_id": "anon_cafe_batch",
+      "base": "build/scratch/soyo-body-20261127/anon-seat-v2.glb",
+      "scale": 0.2697,
+      "yaw": 180,
+      "bones": {"hips": "mixamorig_Hips", "head": "mixamorig_Head", "leftArm": "mixamorig_LeftArm", "rightArm": "mixamorig_RightArm", "leftToes": "mixamorig_LeftToeBase", "rightToes": "mixamorig_RightToeBase"}
+    }
+  ],
+  "assets": [
+    {"id": "sit", "clip": "soyo_sit_probe", "backend": "existing", "duration_seconds": 6, "entry": "standing", "exit": "seated", "actors": ["anon"], "source_line": 12},
+    {"id": "seated", "clip": "soyo_seated_probe", "backend": "existing", "duration_seconds": 4, "entry": "seated", "exit": "seated", "actors": ["soyo", "anon"], "source_line": 12},
+    {"id": "invite", "clip": "cafe_invite", "backend": "kimodo", "duration_seconds": 3, "seed": 28101, "entry": "seated", "exit": "seated", "actors": ["soyo"], "source_line": 12, "prompt": "A person remains seated upright on a chair, both feet planted and hips still. They briefly open their left hand toward an adjacent empty seat to invite someone to sit, then return the hand to their thigh. Small calm gesture, no standing up, no walking, no waving."},
+    {"id": "explain", "clip": "cafe_explain", "backend": "kimodo", "duration_seconds": 4, "seed": 28102, "entry": "seated", "exit": "seated", "actors": ["soyo", "anon"], "source_line": 16, "prompt": "A person remains seated upright on a chair with both feet planted and hips still. While speaking calmly to someone in front, they make one small open-palm explanatory gesture with the right hand at waist height, then rest the hand on their thigh. Restrained conversational motion, no standing, no stepping, no large arm swings."},
+    {"id": "question", "clip": "cafe_question", "backend": "kimodo", "duration_seconds": 3, "seed": 28103, "entry": "seated", "exit": "seated", "actors": ["anon"], "source_line": 17, "prompt": "A seated person clearly lifts their right forearm from their thigh and holds their right hand palm up at chest height, asking a question. They tilt their head to the left, pause, then lower the right hand back to the thigh. They stay seated throughout."},
+    {"id": "push_list", "clip": "cafe_push_list", "backend": "kimodo", "duration_seconds": 5, "seed": 28104, "entry": "seated", "exit": "seated", "actors": ["soyo"], "source_line": 26, "prompt": "A person stays seated on a chair at a table with feet planted and hips still. They lean forward slightly, reach their right hand forward palm down to a sheet on the tabletop, slide the sheet a short distance forward toward the person opposite, release it, and withdraw their hand to the thigh. One slow deliberate push and return. No picking up the sheet, no standing, no walking."},
+    {"id": "read_list", "clip": "cafe_read_list", "backend": "kimodo", "duration_seconds": 3, "seed": 28105, "entry": "seated", "exit": "seated", "actors": ["anon"], "source_line": 26, "prompt": "A seated person bows their head and bends their upper body forward to read a paper on a low table. They hold the downward looking pose briefly, then straighten their back and lift their head to face forward again. Their hands remain on their thighs and they stay seated."}
+  ],
+  "beats": [
+    {"id": "sf01_b01", "source_lines": [10, 12, 13, 15], "entry": ["seated", "standing"], "exit": ["seated", "seated"]},
+    {"id": "sf01_b02", "source_lines": [16, 17, 19, 21, 23, 24, 25], "entry": ["seated", "seated"], "exit": ["seated", "seated"]},
+    {"id": "sf01_b03", "source_lines": [26], "entry": ["seated", "seated"], "exit": ["seated", "seated"]},
+    {"id": "sf01_b04", "source_lines": [27, 29, 31, 33], "entry": ["seated", "seated"], "exit": ["seated", "seated"]},
+    {"id": "sf01_b05", "source_lines": [36, 39, 40, 42], "entry": ["seated", "seated"], "exit": ["seated", "seated"]}
+  ],
+  "body_cues": [
+    {"line": 12, "offset_ticks": 0, "actor": "soyo", "asset": "invite", "basis": "导演选择：用简短邀座手势落实原邀请"},
+    {"line": 13, "offset_ticks": 0, "actor": "anon", "asset": "sit", "basis": "导演选择：在接话时落座"},
+    {"line": 16, "offset_ticks": 0, "actor": "soyo", "asset": "explain", "basis": "导演选择：一段条款一次说明手势，不逐句重复"},
+    {"line": 17, "offset_ticks": 0, "actor": "anon", "asset": "question", "basis": "导演选择：疑问反应发生在取得信息后"},
+    {"line": 23, "offset_ticks": 0, "actor": "soyo", "asset": "explain", "basis": "复用说明资产，不新增同义动作"},
+    {"line": 26, "offset_ticks": 0, "actor": "soyo", "asset": "push_list", "basis": "原文明确推清单；身体与纸张接触分开验收"},
+    {"line": 26, "offset_ticks": 50, "actor": "anon", "asset": "read_list", "basis": "导演选择：纸接近后才开始观察；实际接触相位须随动作复核"}
+  ],
+  "gaze_cues": [
+    {"line": 12, "actor": "soyo", "target": "anon", "status": "body_only"},
+    {"line": 26, "actor": "anon", "target": "list_target", "status": "authored_body_motion_and_pending_object_anchor"},
+    {"line": 27, "actor": "soyo", "target": "anon", "status": "body_only"}
+  ],
+  "expression_cues": [
+    {"line": 10, "actor": "soyo", "expression": "happy", "source_line": 7},
+    {"line": 10, "actor": "anon", "expression": "normal", "source_line": 8},
+    {"line": 15, "actor": "soyo", "expression": "normal", "source_line": 14},
+    {"line": 19, "actor": "soyo", "expression": "happy", "source_line": 18},
+    {"line": 21, "actor": "anon", "expression": "normal", "source_line": 20},
+    {"line": 23, "actor": "soyo", "expression": "normal", "source_line": 22},
+    {"line": 29, "actor": "anon", "expression": "normal", "source_line": 28},
+    {"line": 31, "actor": "soyo", "expression": "sad", "source_line": 30},
+    {"line": 33, "actor": "soyo", "expression": "happy", "source_line": 32},
+    {"line": 39, "actor": "soyo", "expression": "normal", "source_line": 38},
+    {"line": 42, "actor": "anon", "expression": "sad", "source_line": 41}
+  ],
+  "interactions": [
+    {"id": "chair_support", "actors": ["soyo", "anon"], "objects": ["S_seat", "A_seat"], "status": "pending_environment_binding", "constraints": ["实际髋高与座面配准", "双脚支撑", "坐姿跨段保持", "裙摆与椅面实看"]},
+    {"id": "list_slide", "line": 26, "actor": "soyo", "effector": "right_hand", "object": "handwritten_list", "from": "list_origin", "to": "list_target", "status": "pending_object_backend", "constraints": ["手接触后纸才移动", "纸始终在桌面", "手纸相位一致", "撤手后纸留在爱音侧", "纸只承载原稿三类信息"], "contact_timing": "derive_from_generated_hand_path_not_prompt_duration"}
+  ],
+  "expression_backend": "deferred_not_kimodo",
+  "release_policy": "candidate_only_no_run_writes_no_GUI_no_paid_service"
+}
