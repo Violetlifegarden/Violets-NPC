@@ -1,0 +1,46 @@
+{
+  "shows": {
+    "chase_168": {
+      "source": "examples/scripts/chase_168.js",
+      "parts": ["opening", "dialogue", "chase", "fight", "tackle"],
+      "entries": ["opening", "dialogue", "fight", "tackle"],
+      "actors": ["千早爱音", "丰川祥子"]
+    },
+    "dialogue_sample": {
+      "source": "examples/scripts/dialogue_sample.js",
+      "parts": ["dialogue"],
+      "entries": ["dialogue"],
+      "actors": ["千早爱音", "丰川祥子"]
+    },
+    "soyo_route": {
+      "source": "examples/scripts/soyo_route.js",
+      "parts": ["sf01_b01", "sf01_b02", "sf01_b03", "sf01_b04", "sf01_b05", "sf02_b01", "sf02_b02", "sf02_b03", "sf02_b04", "sf02_b05", "sf03_b01", "sf03_b02", "sf03_b03", "sf03_b04", "sf03_b05", "sf04_b01", "sf04_b02", "sf04_b03", "sf04_b04"],
+      "entries": ["sf01_b01", "sf01_b02", "sf01_b03", "sf01_b04", "sf01_b05", "sf02_b01", "sf02_b02", "sf02_b03", "sf02_b04", "sf02_b05", "sf03_b01", "sf03_b02", "sf03_b03", "sf03_b04", "sf03_b05", "sf04_b01", "sf04_b02", "sf04_b03", "sf04_b04"],
+      "actors": ["长崎素世", "千早爱音"]
+    },
+    "soyo_cafe": {
+      "source": "examples/scripts/soyo_cafe.js",
+      "parts": ["sf01_b01", "sf01_b02", "sf01_b03", "sf01_b04", "sf01_b05"],
+      "entries": ["sf01_b01", "sf01_b02", "sf01_b03", "sf01_b04", "sf01_b05"],
+      "actors": ["长崎素世", "千早爱音"]
+    },
+    "glb_rig_probe": {
+      "source": "examples/scripts/glb_rig_probe.js",
+      "parts": ["idle", "cross", "walk", "run", "sit", "wave", "jump", "roundhouse", "tackle_face_down", "tackled_on_back", "cafe_invite", "cafe_explain", "cafe_question", "cafe_push_list", "cafe_read_list"],
+      "entries": ["idle", "cross", "walk", "run", "sit", "wave", "jump", "roundhouse", "tackle_face_down", "tackled_on_back", "cafe_invite", "cafe_explain", "cafe_question", "cafe_push_list", "cafe_read_list"],
+      "actors": ["丰川祥子", "千早爱音"]
+    },
+    "glb_rig_extra10": {
+      "source": "examples/scripts/glb_rig_extra10.js",
+      "parts": ["palm_up", "palm_out", "palm_down", "arm_split", "torso_twist", "side_bend", "squat_rise", "side_step", "quarter_turn", "arm_reach"],
+      "entries": ["palm_up", "palm_out", "palm_down", "arm_split", "torso_twist", "side_bend", "squat_rise", "side_step", "quarter_turn", "arm_reach"],
+      "actors": ["丰川祥子", "千早爱音"]
+    },
+    "soyo_seat_sample": {
+      "source": "examples/scripts/soyo_seat_sample.js",
+      "parts": ["seat"],
+      "entries": ["seat"],
+      "actors": ["长崎素世", "千早爱音"]
+    }
+  }
+}
