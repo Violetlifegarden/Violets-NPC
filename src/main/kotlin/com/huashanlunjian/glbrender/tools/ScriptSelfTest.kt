@@ -39,6 +39,32 @@ fun main() {
     check(lines.last() == "tick 2") { "tick counter state was lost: $lines" }
     check(host.console() == lines) { "console history does not match the sink: ${host.console()}" }
 
+    val outputNpc = FakeNpc("Violet")
+    val outputOrder = mutableListOf<String>()
+    val ordered = GlbScriptHost(
+        "output-order.js",
+        GlbScriptEngines.create(GlbScriptEngines.JAVASCRIPT),
+        listOf("""
+            function interact(event) {
+                var npc = event.getNpc();
+                print("before");
+                npc.say("changed");
+                print("after");
+                stage.after(1, function () {
+                    print("tick-before");
+                    npc.say("tick-changed");
+                    print("tick-after");
+                });
+            }
+        """.trimIndent()),
+    ) { outputOrder += "$it:${outputNpc.said.size}" }
+    ordered.fire("interact", FakeInteractEvent(outputNpc, FakePlayer("Steve")))
+    ordered.tickStage()
+    check(!ordered.errored && outputOrder == listOf("before:0", "after:1", "tick-before:1", "tick-after:2")) {
+        "script output must be observed at its write boundary, not at event end: $outputOrder"
+    }
+    check(ordered.console() == listOf("before", "after", "tick-before", "tick-after"))
+
     // A function the script does not define is skipped silently and remembered, not treated as an error.
     host.fire("interact", FakeEvent("Violet"))
     check(!host.errored) { "missing function latched an error" }
@@ -685,81 +711,7 @@ fun main() {
         "scene did not reach its last beat: ${movePlayer.messages}"
     }
 
-    // The 168-million chase: the first world script written as a performance script instead of a feature demo. Running
-    // its whole shot list headlessly proves every beat marshals: cross-NPC casting, staging from the audience's yaw,
-    // sprint legs, arrival-gated cuts, two blow tempos, the synchronized tackle pair, and handing the camera back.
-    val chasePath = java.nio.file.Paths.get("examples/scripts/chase_168.js")
-    check(java.nio.file.Files.isRegularFile(chasePath)) { "chase scene missing at ${chasePath.toAbsolutePath()}" }
-    val anonNpc = FakeNpc("千早爱音").apply { hp = 1.0e9 }
-    val sakikoNpc = FakeNpc("丰川祥子").apply {
-        hp = 1.0e9
-        posX = 3.0
-    }
-    val chasePlayer = FakePlayer("Director")
-    val chaseHost = GlbScriptHost(
-        "chase_168.js",
-        GlbScriptEngines.create(GlbScriptEngines.JAVASCRIPT) ?: error("Nashorn could not create an engine"),
-        listOf(java.nio.file.Files.readString(chasePath)),
-        mapOf("cast" to FakeCast(listOf(anonNpc, sakikoNpc))),
-    ) { }
-    chaseHost.fire("interact", FakeInteractEvent(anonNpc, chasePlayer))
-    check(!chaseHost.errored) { "chase script failed on interact: ${anonNpc.actions} / ${chasePlayer.messages}" }
-    repeat(700) {
-        anonNpc.advanceMove()
-        sakikoNpc.advanceMove()
-        chaseHost.tickStage()
-    }
-    check(!chaseHost.errored) { "chase script failed while running: ${anonNpc.actions}" }
-    check(anonNpc.actions.any { it.startsWith("teleport(") } && sakikoNpc.actions.any { it.startsWith("teleport(") }) {
-        "chase did not stage both actors: ${anonNpc.actions} / ${sakikoNpc.actions}"
-    }
-    check("setSprint(true)" in sakikoNpc.actions && "setSprint(false)" in sakikoNpc.actions) {
-        "sakiko never ran: ${sakikoNpc.actions}"
-    }
-    check("setSprint(true)" in anonNpc.actions) { "anon never ran: ${anonNpc.actions}" }
-    check("faceActor(丰川祥子,4)" in anonNpc.actions && "faceActor(千早爱音,4)" in sakikoNpc.actions) {
-        "duelists did not square up: ${anonNpc.actions} / ${sakikoNpc.actions}"
-    }
-    val sakikoHits = sakikoNpc.actions.count { it.startsWith("attack(") }
-    val anonHits = anonNpc.actions.count { it.startsWith("attack(") }
-    check(sakikoHits >= anonHits * 2 - 1 && anonHits >= 4) {
-        "attack cadence is not 2:1 (sakiko=$sakikoHits anon=$anonHits)"
-    }
-    check("playClip(tackle_face_down,once)" in anonNpc.actions &&
-        "playClip(tackled_on_back,once)" in sakikoNpc.actions &&
-        "syncClip(0.0)" in anonNpc.actions && "syncClip(0.0)" in sakikoNpc.actions) {
-        "the tackle pair never played in sync: ${anonNpc.actions} / ${sakikoNpc.actions}"
-    }
-    check("setGroundOffset(0.34)" in anonNpc.actions && "setGroundOffset(0.0)" in anonNpc.actions) {
-        "the tackler is not stacked on the victim, or the lift was never cleared: ${anonNpc.actions}"
-    }
-    check("clearClip()" in anonNpc.actions && "clearClip()" in sakikoNpc.actions) {
-        "forced clips were not handed back at the end card: ${anonNpc.actions} / ${sakikoNpc.actions}"
-    }
-    check("perform(dash_leap)" in sakikoNpc.actions) { "the lunge never happened: ${sakikoNpc.actions}" }
-    check(sakikoNpc.actions.count { it.startsWith("walkTo(") } >= 8) {
-        "the brawl does not push across the stage: ${sakikoNpc.actions}"
-    }
-    check(anonNpc.actions.count { it.startsWith("walkRelative(") } >= 3) {
-        "the brawl does not give ground: ${anonNpc.actions}"
-    }
-    check(chasePlayer.cameraCalls.size >= 6) { "shot list too short: ${chasePlayer.cameraCalls}" }
-    check(chasePlayer.cameraCalls.any { it.startsWith("cameraFrame(") && it.contains("[千早爱音;丰川祥子]") }) {
-        "wide shots are not centroid-framed: ${chasePlayer.cameraCalls}"
-    }
-    check(chasePlayer.cameraCalls.any { it.startsWith("cameraAttach(千早爱音,") }) {
-        "POV shots are not possessions: ${chasePlayer.cameraCalls}"
-    }
-    check(chasePlayer.cameraCalls.last() == "cameraReset(20)") { "camera not handed back: ${chasePlayer.cameraCalls}" }
-    check("setAnimPaused(true)" in anonNpc.actions && "releaseMovement()" in sakikoNpc.actions) {
-        "tableau/hand-back missing: ${anonNpc.actions} / ${sakikoNpc.actions}"
-    }
-    // Scene lines are tagged "第 N 场"; only finish() speaks without one, so the end card is "any [168] line that is
-    // not a scene header". Wording stays the author's, the check stays about reaching the end.
-    val endCard = chasePlayer.messages.last()
-    check(endCard.startsWith("[168] ") && "第 " !in endCard) {
-        "chase did not reach its end card: ${chasePlayer.messages}"
-    }
+    runChaseSceneRegressionTests()
 
     // Camera math: the client turns a look point back into the camera's yaw/pitch every frame, so these angles have to
     // match vanilla's convention (yaw 0 = +Z, yaw 90 = -X, pitch positive = down) or every shot is aimed wrong.

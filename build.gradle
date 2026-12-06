@@ -135,13 +135,20 @@ tasks.register('offscreenRender', JavaExec) {
     def clips = gradle.startParameter.projectProperties['clips']
     def arm = gradle.startParameter.projectProperties['arm']
     def mscale = gradle.startParameter.projectProperties['scale']
-    if (clip || material || arm || mscale) {
-        // The tool takes [glb, outputPath, clip, time, materialMode, clipSource, arm, scale]; every slot is
-        // passed explicitly so a later one lands in the right position.
+    def yaw = gradle.startParameter.projectProperties['yaw']
+    def audit = gradle.startParameter.projectProperties['audit']
+    def output = gradle.startParameter.projectProperties['out']
+    def modelConfig = gradle.startParameter.projectProperties['modelConfig']
+    def actorProfile = gradle.startParameter.projectProperties['actorProfile']
+    if (clip || clips || material || arm || mscale || yaw || audit || output || modelConfig || actorProfile) {
+        // -Paudit=<new JSON path> samples the selected clip at 30 Hz; -Pout=<new PNG path> selects the preview.
+        // Slots: [glb, outputPath, clip, time, materialMode, clipSource, arm, scale, yaw, audit, modelConfig, actorProfile].
+        // Empty scale/yaw preserve tool defaults while distinguishing explicit overrides from modelConfig placement.
         def out = material ? "build/offscreen-${material}.png" :
             (arm ? "build/offscreen-fp-${arm}.png" : 'build/offscreen-render.png')
-        args out, clip ?: '', gradle.startParameter.projectProperties['time'] ?: '0.0',
-            material ?: '', clips ?: '', arm ?: '', mscale ?: '1.0'
+        args output ?: out, clip ?: '', gradle.startParameter.projectProperties['time'] ?: '0.0',
+            material ?: '', clips ?: '', arm ?: '', mscale ?: '', yaw ?: '', audit ?: '',
+            modelConfig ?: '', actorProfile ?: ''
     }
 }
 
@@ -166,6 +173,38 @@ tasks.register('scriptSelfTest', JavaExec) {
     description = 'Checks the NPC script host (engine, event dispatch, sandbox) with no Minecraft.'
     mainClass = 'com.huashanlunjian.glbrender.tools.ScriptSelfTestKt'
     // The host is deliberately Minecraft-free, so the plain compile classpath is enough.
+    classpath = sourceSets.main.output + configurations.compileClasspath
+}
+
+tasks.register('sceneCheck', JavaExec) {
+    group = 'verification'
+    description = 'Builds and checks a single scene artifact without launching Minecraft.'
+    mainClass = 'com.huashanlunjian.glbrender.tools.SceneCheckKt'
+    classpath = sourceSets.main.output + configurations.compileClasspath
+    def props = gradle.startParameter.projectProperties
+    args 'check', projectDir.absolutePath, props['show'] ?: 'chase_168',
+        props['part'] ?: 'all', props['rehearsal'] ?: 'true', props['cast'] ?: 'named'
+}
+
+tasks.register('sceneDeploy', JavaExec) {
+    group = 'verification'
+    description = 'Deploys the checked scene artifact to an explicitly selected script directory.'
+    dependsOn tasks.named('sceneCheck')
+    mainClass = 'com.huashanlunjian.glbrender.tools.SceneCheckKt'
+    classpath = sourceSets.main.output + configurations.compileClasspath
+    def props = gradle.startParameter.projectProperties
+    def sceneDir = props['sceneDir']
+    args 'deploy', projectDir.absolutePath, props['show'] ?: 'chase_168',
+        props['part'] ?: 'all', props['rehearsal'] ?: 'true', props['cast'] ?: 'named', sceneDir ?: ''
+    doFirst {
+        if (!sceneDir?.trim()) throw new GradleException('sceneDeploy requires an explicit -PsceneDir=<script directory>.')
+    }
+}
+
+tasks.register('sceneSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Checks scene artifacts, protected deployment and scene contracts without Minecraft.'
+    mainClass = 'com.huashanlunjian.glbrender.tools.SceneSelfTestKt'
     classpath = sourceSets.main.output + configurations.compileClasspath
 }
 
