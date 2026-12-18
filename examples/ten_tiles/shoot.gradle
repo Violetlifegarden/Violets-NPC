@@ -1,0 +1,56 @@
+// A dev-only client mod; never load it into a user's existing save.
+beforeProject { p ->
+    if (p.path != ':') return
+    p.pluginManager.withPlugin('net.neoforged.moddev') {
+        def studio = p.file('examples/ten_tiles')
+        def originalCast = p.findProperty('originalCast') == 'true'
+        def id = p.findProperty('take')
+        if (!(id ==~ /[a-z][a-z0-9]{1,20}/)) throw new GradleException('Choose a fresh take ID')
+        def g = p.file('build/takes/' + id)
+        def unit = p.sourceSets.create('furrow') {
+            java.srcDir new File(studio, 'src')
+            resources.srcDir new File(studio, 'res')
+            compileClasspath += p.sourceSets.main.output + p.sourceSets.main.compileClasspath
+            runtimeClasspath += p.sourceSets.main.output + p.sourceSets.main.runtimeClasspath
+        }
+        p.neoForge.mods.create('furrow') { sourceSet(unit) }
+        p.neoForge.runs.whenObjectAdded { r ->
+            if (r.name == 'client') {
+                r.gameDirectory.set(g)
+                r.systemProperty 'glbrender.autoJoin', 'true'
+                r.systemProperty 'glbrender.fp.mode', 'off'
+                r.systemProperty 'furrow.take', g.canonicalPath
+                r.systemProperty 'furrow.model', originalCast ? 'ai_claude_adult' : 'hazel_sample'
+                r.programArgument '--width'; r.programArgument '1600'
+                r.programArgument '--height'; r.programArgument '900'
+            }
+        }
+        p.afterEvaluate {
+            def r = p.neoForge.runs.getByName('client')
+            r.loadedMods = [p.neoForge.mods.getByName('glbrender'), p.neoForge.mods.getByName('furrow')]
+            p.tasks.named('runClient').configure { task ->
+                task.dependsOn 'furrowClasses'
+                task.doFirst {
+                    if (g.exists() && g.list().length != 0) throw new GradleException('Take already exists')
+                    if (r.gameDirectory.get().asFile.canonicalFile != g.canonicalFile) throw new GradleException('Wrong run directory')
+                    g.mkdirs()
+                    new File(g,'options.txt').text='version:3955\nonboardAccessibility:false\nrenderDistance:7\nsimulationDistance:5\npauseOnLostFocus:false\ntutorialStep:none\nenableVsync:false\nmaxFps:90\nshowSubtitles:false\ngamma:0.72\nrenderClouds:false\nsoundCategory_master:0.0\n'
+                    if (originalCast) {
+                        ['models/ai_pack_rigged/ai_claude_adult.glb','models/arms.glb','config/glbrender/models/ai_claude_adult.json'].each { rel ->
+                            def dest = new File(g,rel); dest.parentFile.mkdirs()
+                            java.nio.file.Files.copy(p.file('run/' + rel).toPath(),dest.toPath())
+                        }
+                    } else {
+                        def sample = new File(g,'models/hazel_sample.glb'); sample.parentFile.mkdirs()
+                        java.nio.file.Files.copy(p.file('test-models/deepseek-chan.glb').toPath(), sample.toPath())
+                    }
+                    def js = new File(g,'config/glbrender/scripts/dawn.js'); js.parentFile.mkdirs()
+                    java.nio.file.Files.copy(new File(studio,'dawn.js').toPath(),js.toPath())
+                }
+                task.doLast {
+                    if (!new File(g,'verified.txt').isFile() || !new File(g,'encoded.txt').isFile()) throw new GradleException('Incomplete shoot; inspect the take log')
+                }
+            }
+        }
+    }
+}

@@ -1,5 +1,10 @@
 package com.huashanlunjian.glbrender.npc
 
+import com.huashanlunjian.glbrender.net.bridge.ClientBridgeEvent
+import com.huashanlunjian.glbrender.net.bridge.ClientEventDispatcher
+import com.huashanlunjian.glbrender.net.bridge.ClientNetEvent
+import com.huashanlunjian.glbrender.net.bridge.ClientUiEvent
+import com.huashanlunjian.glbrender.net.core.Subscription
 import com.huashanlunjian.glbrender.npc.net.ScriptCameraLensPacket
 import com.huashanlunjian.glbrender.npc.net.ScriptCameraPacket
 import com.huashanlunjian.glbrender.npc.net.ScriptEffectPacket
@@ -8,41 +13,88 @@ import net.minecraft.nbt.CompoundTag
 import net.minecraft.network.chat.Component
 
 /**
- * The client-only actions the common entity/network code needs, exposed as injectable hooks so neither ever references
- * `net.minecraft.client`. The client bootstrap sets them; on a dedicated server they stay null and the matching
- * interactions simply do nothing, which is correct there.
+ * Legacy compatibility shim forwarding assignments to [ClientEventDispatcher].
+ *
+ * All internal subsystems subscribe to [ClientEventDispatcher] directly; setting any callback property here
+ * transparently subscribes (and unsubscribes on replacement or `null`) so older callers continue to work.
  */
+@Deprecated("Subscribe to com.huashanlunjian.glbrender.net.bridge.ClientEventDispatcher instead")
 object GlbNpcClientHooks {
-    /** Opens the dialog screen for [npcName] walking [lines]. Set only under the client dist. */
-    var openDialog: ((npcName: Component, lines: List<String>) -> Unit)? = null
+    private class HookSlot<E : ClientBridgeEvent, F>(
+        private val eventType: Class<E>,
+        private val invoke: (F, E) -> Unit,
+    ) {
+        private var current: F? = null
+        private var subscription: Subscription = Subscription.NOOP
 
-    /**
-     * Opens the talk chooser for the NPC's bound world dialogs ([dialogIds], resolved from the client cache). If none of
-     * them exist any more, the implementation can fall back to [fallbackLines] (the inline `config.dialogLines`).
-     */
-    var openDialogChooser: ((npcName: Component, dialogIds: List<Int>, fallbackLines: List<String>) -> Unit)? = null
+        fun get(): F? = current
 
-    /** Applies a world-data snapshot ([com.huashanlunjian.glbrender.npc.net.SyncWorldDataPacket]) to the client cache. */
-    var applyWorldData: ((CompoundTag) -> Unit)? = null
+        @Synchronized
+        fun set(value: F?) {
+            subscription.unsubscribe()
+            subscription = Subscription.NOOP
+            current = value
+            if (value != null) {
+                subscription = ClientEventDispatcher.subscribe(eventType) { event ->
+                    invoke(value, event)
+                }
+            }
+        }
+    }
 
-    /**
-     * Delivers a script console reply ([SyncScriptConsolePacket]) to the open console screen, if any. The screen
-     * filters on the entity id, so a late reply for a previously viewed NPC is ignored.
-     */
-    var applyScriptConsole: ((SyncScriptConsolePacket) -> Unit)? = null
+    private val openDialogSlot = HookSlot<ClientUiEvent.OpenDialog, (Component, List<String>) -> Unit>(
+        ClientUiEvent.OpenDialog::class.java,
+    ) { fn, event -> fn(event.npcName, event.lines) }
 
-    /**
-     * Hands a scripted camera shot ([ScriptCameraPacket]) to the client controller. Applied per frame by the camera
-     * hook, so a shot survives as long as the controller holds it.
-     */
-    var applyCamera: ((ScriptCameraPacket) -> Unit)? = null
+    private val openDialogChooserSlot = HookSlot<ClientUiEvent.OpenDialogChooser, (Component, List<Int>, List<String>) -> Unit>(
+        ClientUiEvent.OpenDialogChooser::class.java,
+    ) { fn, event -> fn(event.npcName, event.dialogIds, event.fallbackLines) }
 
-    /**
-     * Hands a lens update ([ScriptCameraLensPacket]) to the client controller: FOV, roll and obstacle avoidance. Split
-     * from [applyCamera] because the lens outlives a shot and each field is optional.
-     */
-    var applyCameraLens: ((ScriptCameraLensPacket) -> Unit)? = null
+    private val applyWorldDataSlot = HookSlot<ClientNetEvent.WorldDataSynced, (CompoundTag) -> Unit>(
+        ClientNetEvent.WorldDataSynced::class.java,
+    ) { fn, event -> fn(event.tag) }
 
-    /** Stores a transient stage effect ([ScriptEffectPacket]) for the client renderer to draw. */
-    var applyEffect: ((ScriptEffectPacket) -> Unit)? = null
+    private val applyScriptConsoleSlot = HookSlot<ClientNetEvent.ScriptConsoleSynced, (SyncScriptConsolePacket) -> Unit>(
+        ClientNetEvent.ScriptConsoleSynced::class.java,
+    ) { fn, event -> fn(SyncScriptConsolePacket(event.entityId, event.snapshot)) }
+
+    private val applyCameraSlot = HookSlot<ClientNetEvent.CameraShotReceived, (ScriptCameraPacket) -> Unit>(
+        ClientNetEvent.CameraShotReceived::class.java,
+    ) { fn, event -> fn(event.packet) }
+
+    private val applyCameraLensSlot = HookSlot<ClientNetEvent.CameraLensReceived, (ScriptCameraLensPacket) -> Unit>(
+        ClientNetEvent.CameraLensReceived::class.java,
+    ) { fn, event -> fn(event.packet) }
+
+    private val applyEffectSlot = HookSlot<ClientNetEvent.StageEffectReceived, (ScriptEffectPacket) -> Unit>(
+        ClientNetEvent.StageEffectReceived::class.java,
+    ) { fn, event -> fn(event.packet) }
+
+    var openDialog: ((npcName: Component, lines: List<String>) -> Unit)?
+        get() = openDialogSlot.get()
+        set(value) = openDialogSlot.set(value)
+
+    var openDialogChooser: ((npcName: Component, dialogIds: List<Int>, fallbackLines: List<String>) -> Unit)?
+        get() = openDialogChooserSlot.get()
+        set(value) = openDialogChooserSlot.set(value)
+
+    var applyWorldData: ((CompoundTag) -> Unit)?
+        get() = applyWorldDataSlot.get()
+        set(value) = applyWorldDataSlot.set(value)
+
+    var applyScriptConsole: ((SyncScriptConsolePacket) -> Unit)?
+        get() = applyScriptConsoleSlot.get()
+        set(value) = applyScriptConsoleSlot.set(value)
+
+    var applyCamera: ((ScriptCameraPacket) -> Unit)?
+        get() = applyCameraSlot.get()
+        set(value) = applyCameraSlot.set(value)
+
+    var applyCameraLens: ((ScriptCameraLensPacket) -> Unit)?
+        get() = applyCameraLensSlot.get()
+        set(value) = applyCameraLensSlot.set(value)
+
+    var applyEffect: ((ScriptEffectPacket) -> Unit)?
+        get() = applyEffectSlot.get()
+        set(value) = applyEffectSlot.set(value)
 }

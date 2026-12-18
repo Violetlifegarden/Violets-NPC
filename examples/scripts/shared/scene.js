@@ -15,6 +15,7 @@ var Scene = (function () {
         var p = {
             actors: actors,
             player: player,
+            state: {},
             part: "",
             active: function () { return active; },
             originX: player.getX() - Math.sin(yaw) * 8,
@@ -283,6 +284,8 @@ var Scene = (function () {
             interact = function (event) {
                 var player = event.getPlayer();
                 var clicked = event.getNpc();
+                if (entry.triggerNames && entry.castMode === "named" &&
+                    entry.triggerNames.indexOf(String(clicked.getDisplayName()).trim().toLowerCase()) === -1) return;
                 if (performance !== null && performance.active()) {
                     var participating = actors[0].getUuid() === clicked.getUuid() || actors[1].getUuid() === clicked.getUuid();
                     if (entry.rehearsal && player.getUuid() === director && participating) performance.finish("stopped");
@@ -304,6 +307,9 @@ var Scene = (function () {
                 if (performance === null || !performance.active()) return;
                 var uuid = event.getNpc().getUuid();
                 if (actors[0].getUuid() === uuid || actors[1].getUuid() === uuid) performance.finish("death");
+            };
+            return function () {
+                if (performance !== null && performance.active()) performance.finish("stopped");
             };
         }
     };

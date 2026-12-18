@@ -1,17 +1,19 @@
 package com.huashanlunjian.glbrender.client.npc.editor
 
+import com.huashanlunjian.glbrender.client.ui.core.BuiltinEditorRoute
+import com.huashanlunjian.glbrender.client.ui.core.EditorRoute
 import com.huashanlunjian.glbrender.npc.GlbNpcAdvanced
 import com.huashanlunjian.glbrender.npc.GlbNpcAi
 import com.huashanlunjian.glbrender.npc.GlbNpcStats
 import net.minecraft.client.gui.Font
 
 /**
- * The narrow surface a [GlbEditorTab] needs from its host screen: the client [Font], the editing target (entity id),
- * the real-feature bindings (model cycling + the per-instance config the Display/AI tabs wire up), and value formatting.
- * Everything else a tab builds is a placeholder, so it never needs the server or the entity beyond [npcId].
+ * The narrow surface a [GlbEditorTab] needs from its active editing session: the client [Font], the editing target
+ * (entity id), the real-feature draft state + commit actions, declarative navigation via [navigate], and formatting.
  *
- * [GlbNpcEditorScreen] implements this; keeping tabs behind this interface (instead of the concrete screen) stops the
- * tab classes from reaching into screen internals and lets non-feature tabs compile with no screen dependency at all.
+ * [com.huashanlunjian.glbrender.client.npc.editor.session.NpcEditorSession] implements this interface; keeping tabs
+ * behind it isolates tab definitions from concrete screen classes and allows external tab modules to open both
+ * built-in and custom [EditorRoute] destinations.
  */
 interface GlbEditorContext {
     val npcId: Int?
@@ -21,14 +23,14 @@ interface GlbEditorContext {
     /** The registered GLB model ids, in cycle order. */
     val modelIds: List<String>
 
-    /** The model id the edited NPC currently uses (raw synced value; may be empty = default). */
+    /** The model id the edited NPC currently uses (raw synced or optimistic draft value; may be empty = default). */
     fun currentModelId(): String
 
     /** Send a model change to the server. */
     fun applyModel(modelId: String)
 
     // Real transform/behavior values. Reading returns the seeded current value; writing stores it (the tab then calls
-    // applyConfig() to commit the full packet). NaN "inherit" is resolved to a concrete number when the tab is built.
+    // applyConfig() to commit the full packet). NaN "inherit" is resolved to a concrete number when the session starts.
     var scale: Float
     var yawOffset: Float
     var groundOffsetY: Float
@@ -43,7 +45,7 @@ interface GlbEditorContext {
     /** Whether the NPC renders at full brightness (glow). */
     var glowing: Boolean
 
-    /** The NPC's per-instance vertex tint as a packed `0xAARRGGBB` int ([NO_TINT] = opaque white = untinted). */
+    /** The NPC's per-instance vertex tint as a packed `0xAARRGGBB` int (`NO_TINT` = opaque white = untinted). */
     var tint: Int
 
     /** The NPC's dialog lines as one `|`-separated string (empty = nothing to say). */
@@ -67,9 +69,6 @@ interface GlbEditorContext {
     /** The clip names the NPC's current model carries, for the preview cycle (empty while the scene loads). */
     fun clipNames(): List<String>
 
-    /** Opens the standalone model/animation preview for the NPC's current model; the editor returns on close. */
-    fun openPreview()
-
     /** The NPC's display name (empty = none). Backed by vanilla `Entity.customName`, not the config struct. */
     var displayName: String
 
@@ -82,26 +81,17 @@ interface GlbEditorContext {
     /** Commit [stats] to the server (one SetStatsPacket). */
     fun applyStats()
 
-    /** Open a Stats sub-screen for [section] (`GlbStatsSubScreen.SECTION_*`); the editor returns on close. */
-    fun openStatsSub(section: Int)
-
     /** The NPC's AI block (door/shelter/water/return/leap/mount + movement); call [applyAi] after changing a field. */
     val ai: GlbNpcAi
 
     /** Commit [ai] to the server (one SetAiPacket). */
     fun applyAi()
 
-    /** Open the detached Movement sub-screen (moving type, range, speed); the editor returns on close. */
-    fun openMovementSub()
-
     /** The NPC's Advanced block (lines/sounds/marks, a local editable copy); call [applyAdvanced] after changing it. */
     val advanced: GlbNpcAdvanced
 
     /** Commit [advanced] to the server (one SetAdvancedPacket). */
     fun applyAdvanced()
-
-    /** Open one Advanced sub-screen ([ADVANCED_*]); returns to a rebuilt editor on close. */
-    fun openAdvancedSub(section: Int)
 
     /** The NPC's own script source (JavaScript; empty = none). Runs in addition to the world scripts. */
     var scriptSource: String
@@ -112,14 +102,29 @@ interface GlbEditorContext {
     /** Commit [scriptSource] and [scriptEnabled] to the server (one SetScriptPacket). */
     fun applyScript()
 
-    /** Open the script page; returns to a rebuilt editor on close. */
-    fun openScriptSub()
+    /** Navigates to any registered [EditorRoute] (built-in or extension) within the active editor session. */
+    fun navigate(route: EditorRoute)
 
-    /** Open the read-only script console (captured output + error state); returns to a rebuilt editor on close. */
-    fun openScriptConsole()
+    /** Opens the standalone model/animation preview for the NPC's current model; returning restores the active tab. */
+    fun openPreview() = navigate(BuiltinEditorRoute.Preview)
 
-    /** Open one Global world-manager sub-screen ([GLOBAL_*]); returns to a rebuilt editor on close. */
-    fun openGlobalSub(section: Int)
+    /** Open a Stats sub-screen for [section] (`GlbStatsSubScreen.SECTION_*`); returning restores the active tab. */
+    fun openStatsSub(section: Int) = navigate(BuiltinEditorRoute.StatsSection(section))
+
+    /** Open the detached Movement sub-screen (moving type, range, speed); returning restores the active tab. */
+    fun openMovementSub() = navigate(BuiltinEditorRoute.Movement)
+
+    /** Open one Advanced sub-screen ([ADVANCED_*]); returning restores the active tab. */
+    fun openAdvancedSub(section: Int) = navigate(BuiltinEditorRoute.AdvancedSection(section))
+
+    /** Open the script page; returning restores the active tab. */
+    fun openScriptSub() = navigate(BuiltinEditorRoute.Script)
+
+    /** Open the read-only script console (captured output + error state); returning restores the active tab. */
+    fun openScriptConsole() = navigate(BuiltinEditorRoute.ScriptConsole)
+
+    /** Open one Global world-manager sub-screen ([GLOBAL_*]); returning restores the active tab. */
+    fun openGlobalSub(section: Int) = navigate(BuiltinEditorRoute.WorldSection(section))
 
     fun fmt(value: Float, decimals: Int): String
 
@@ -130,6 +135,8 @@ interface GlbEditorContext {
         const val ADVANCED_FACTION = 3
         const val ADVANCED_DIALOGS = 4
         const val ADVANCED_LINKED = 5
+        const val ADVANCED_ROLE = 6
+        const val ADVANCED_JOB = 7
 
         const val GLOBAL_FACTIONS = 0
         const val GLOBAL_DIALOGS = 1

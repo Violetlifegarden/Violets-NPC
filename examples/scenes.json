@@ -41,6 +41,18 @@
       "parts": ["seat"],
       "entries": ["seat"],
       "actors": ["长崎素世", "千早爱音"]
+    },
+    "ai_summit": {
+      "source": "examples/scripts/ai_summit.js",
+      "parts": ["opening", "stroll", "showcase", "dialogue", "finale"],
+      "entries": ["opening", "stroll", "showcase", "dialogue", "finale"],
+      "actors": ["克妹", "小柴"]
+    },
+    "ai_brawl": {
+      "source": "examples/scripts/ai_brawl.js",
+      "parts": ["opening", "brawl", "finale"],
+      "entries": ["opening", "brawl", "finale"],
+      "actors": ["千早爱音", "丰川祥子"]
     }
   }
 }

@@ -2,6 +2,8 @@ package com.huashanlunjian.glbrender.tools
 
 import com.huashanlunjian.glbrender.npc.script.GlbScriptEngines
 import com.huashanlunjian.glbrender.npc.script.GlbScriptHost
+import com.huashanlunjian.glbrender.npc.script.ScriptProgram
+import com.huashanlunjian.glbrender.npc.script.ScriptSource
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
@@ -140,6 +142,7 @@ internal class SceneFixture(
     val moveScenario: SceneMoveScenario = SceneMoveScenario.ARRIVE,
     val repository: Path,
     val show: String,
+    val durations: List<Int>? = null,
 ) {
     var tick = 0L
     val actors = mutableListOf<SceneActor>()
@@ -159,10 +162,12 @@ internal class SceneFixture(
         }
     }
 
-    fun load(source: String): SceneFixture {
-        val engine = GlbScriptEngines.create(GlbScriptEngines.JAVASCRIPT)
+    fun load(source: String): SceneFixture = load(ScriptProgram(listOf(ScriptSource("scene-check.js", source))))
+
+    fun load(program: ScriptProgram): SceneFixture {
+        val engine = GlbScriptEngines.createRuntime(GlbScriptEngines.JAVASCRIPT)
             ?: throw SceneCheckFailure("load", 0, "Nashorn could not create an engine")
-        host = GlbScriptHost("scene-check.js", engine, listOf(source), mapOf("cast" to cast)) { line ->
+        host = GlbScriptHost("scene-check.js", engine, program, mapOf("cast" to cast)) { line ->
             output += line
             if (line.startsWith("@scene ")) {
                 try {
@@ -203,17 +208,19 @@ internal class SceneFixture(
     fun advance(count: Int = 1) {
         repeat(count) {
             tick++
+            val before = calls.size
+            val events = semantic.size
             actors.forEach { it.advance() }
             host.tickStage()
-            capture()
+            // Long performances need snapshots at cue boundaries, not a copy of every idle tick.
+            if (durations == null || calls.size != before || semantic.size != events) capture()
         }
     }
 
-    fun runToFinish(limit: Int = 20000) {
-        if (semantic.lastOrNull()?.data?.sceneText("kind") == "finish") return
-        val startCount = semantic.count { it.data.sceneText("kind") == "finish" }
-        repeat(limit) {
-            if (host.errored || semantic.count { it.data.sceneText("kind") == "finish" } > startCount) return
+    fun runToFinish(limit: Long = durations?.sumOf { it.toLong() } ?: 20000L) {
+        val deadline = tick + limit
+        while (tick < deadline && !host.errored && semantic.lastOrNull()?.data?.sceneText("kind") != "finish") {
+            if (host.stage.size == 0) break
             advance()
         }
     }
@@ -307,6 +314,8 @@ class SceneActor internal constructor(
             "soyo_cafe" -> "anon_cafe_batch"
             else -> "anon1"
         }
+        "克妹" -> "ai_kemei"
+        "小柴" -> "ai_xiaochai"
         else -> ""
     }
     fun getModelId(): String = fixtureModelId
@@ -475,6 +484,14 @@ class SceneActor internal constructor(
     fun particles(name: String, count: Int = 8, spread: Double = 0.5, speed: Double = 0.0) {
         record("particles", name, count, spread, speed)
     }
+
+    fun setVisible(visible: Boolean) { record("setVisible", visible) }
+    fun setTint(rgb: Int) { record("setTint", rgb) }
+    fun clearTint() { record("clearTint") }
+    fun setGlow(glow: Boolean) { record("setGlow", glow) }
+    fun setShading(mode: String) { record("setShading", mode) }
+    fun setScale(scale: Double) { record("setScale", scale) }
+    fun clearScale() { record("clearScale") }
 }
 
 class SceneDirector internal constructor(private val fixture: SceneFixture, private val name: String, id: String) {
@@ -563,6 +580,13 @@ object SceneHarness {
             val bytes = Files.readAllBytes(bundle.path)
             if (sceneSha256(bytes) != bundle.sha256) throw SceneCheckFailure("artifact", 0, "artifact SHA-256 does not match bundle")
             val source = String(bytes, StandardCharsets.UTF_8)
+            // Check the native file boundaries first, so authors get the failing source's name.
+            val performance = bundle.performance
+            if (performance != null) {
+                fixture = SceneFixture(performance.actors, repository = bundle.repository, show = bundle.show,
+                    durations = performance.durations).load(performance.program)
+                fixture.expect(!fixture.host.errored, "performance load failed: ${fixture.output.takeLast(4)}")
+            }
             fixture = create(bundle, "\"use strict\";\n$source")
             fixture.expect(!fixture.host.errored, "strict-load preflight failed: ${fixture.output.takeLast(4)}")
             fixture = create(bundle, source)
@@ -611,7 +635,7 @@ object SceneHarness {
 
     internal fun create(bundle: SceneBundle, source: String, names: List<String> = bundle.definition.actors, scenario: SceneMoveScenario = SceneMoveScenario.ARRIVE): SceneFixture {
         if (names.isEmpty()) throw SceneCheckFailure("cast", 0, "fixture needs at least one clickable actor")
-        return SceneFixture(names, scenario, bundle.repository, bundle.show).load(source)
+        return SceneFixture(names, scenario, bundle.repository, bundle.show, bundle.performance?.durations).load(source)
     }
 
     internal fun validate(fixture: SceneFixture, parts: List<String>, finishReason: String = "complete", startIndex: Int = 0) {
@@ -630,6 +654,12 @@ object SceneHarness {
             fixture.expect(events.none { it.data.sceneText("kind") == "error" }, "scene reported an error", finish.tick)
             val enters = events.filter { it.data.sceneText("kind") == "enter" }
             fixture.expect(enters.map { it.data.sceneText("part") } == parts, "entered ${enters.map { it.data.sceneText("part") }}, expected $parts")
+            fixture.durations?.forEachIndexed { index, ticks ->
+                val enter = enters[index]
+                val end = enters.getOrNull(index + 1) ?: finish
+                fixture.expect(end.tick - enter.tick == ticks.toLong(), "expected $ticks ticks, got ${end.tick - enter.tick}",
+                    enter.tick, parts[index])
+            }
             enters.forEach { enter ->
                 fixture.expect(enter.data.sceneInt("local") == 0, "entry was not synchronous: ${enter.data}", enter.tick)
             }
@@ -643,9 +673,12 @@ object SceneHarness {
                     fixture.expect(event.data.sceneInt("local")?.toLong() == event.tick - enter.tick, "semantic local disagrees with real stage: ${event.data}", event.tick)
                 }
             }
-            validateDialogue(fixture, events)
+            // These legacy contracts assume specific choreography for parts named "dialogue" or "tackle".
+            if (fixture.durations == null) {
+                validateDialogue(fixture, events)
+                validateTackle(fixture, events)
+            }
             validatePairs(fixture, events)
-            validateTackle(fixture, events)
             validateLines(fixture, events)
             validateMoves(fixture, events)
             if (fixture.show == "soyo_route") validateSoyoScene(fixture, events, parts)

@@ -9,8 +9,12 @@ plugins {
 version = mod_version
 group = mod_group_id
 
+// Ensure :glb-core is configured first so its Kotlin/Java sourceSets and configurations are ready
+// before neoForge.mods, jar bundling, and verification tasks reference them.
+evaluationDependsOn(':glb-core')
+
 base {
-    archivesName = mod_id
+    archivesName = "${mod_archive}-${minecraft_version}"
 }
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
@@ -19,8 +23,26 @@ kotlin {
     jvmToolchain(21)
 }
 
+// The dedicated builder tests are a separate development mod, loaded only by their GameTest run.
+sourceSets {
+    builderGameTest {
+        compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+        runtimeClasspath += sourceSets.main.output + sourceSets.main.runtimeClasspath
+    }
+}
+
 neoForge {
     version = project.neo_version
+
+    mods {
+        "${mod_id}" {
+            sourceSet(sourceSets.main)
+            sourceSet(project(':glb-core').sourceSets.main)
+        }
+        glbrender_builder_tests {
+            sourceSet(sourceSets.builderGameTest)
+        }
+    }
 
     runs {
         client {
@@ -33,7 +55,14 @@ neoForge {
         data {
             data()
         }
+        builderGameTest {
+            type = 'gameTestServer'
+            gameDirectory = layout.buildDirectory.dir('builder-gametest')
+            systemProperty 'neoforge.enabledGameTestNamespaces', 'glbrender_builder_tests'
+        }
         configureEach {
+            loadedMods = name == 'builderGameTest' ?
+                [neoForge.mods[mod_id], neoForge.mods.glbrender_builder_tests] : [neoForge.mods[mod_id]]
             systemProperty 'forge.logging.markers', 'REGISTRIES'
             // Forward -Dglbrender.* from this Gradle JVM to the game, so an unattended run can ask for the
             // auto-join and screenshot behaviour the interactive test does not use by default.
@@ -58,10 +87,21 @@ neoForge {
             }
         }
     }
+}
 
-    mods {
-        "${mod_id}" {
-            sourceSet(sourceSets.main)
+// The server dependency manifest lists Linux epoll natives even for Windows, where Netty uses NIO.
+if (System.getProperty('os.name').startsWith('Windows')) {
+    configurations.matching { it.name == 'builderGameTestLegacyClasspath' }.configureEach {
+        exclude group: 'io.netty', module: 'netty-transport-native-epoll'
+    }
+}
+
+// Fail verification if the server exits during startup before executing the tests.
+tasks.matching { it.name == 'runBuilderGameTest' }.configureEach {
+    doLast {
+        def log = layout.buildDirectory.file('builder-gametest/logs/latest.log').get().asFile
+        if (!log.isFile() || !log.text.find(/All [1-9][0-9]* required tests passed/)) {
+            throw new GradleException('Builder GameTests did not report success; see build/builder-gametest/logs/latest.log')
         }
     }
 }
@@ -74,10 +114,8 @@ repositories {
 }
 
 dependencies {
-    // The ported model layer uses kotlinx-serialization; joml and fastutil come from Minecraft.
-    api "org.jetbrains.kotlinx:kotlinx-serialization-json:${serialization_version}"
-    // The ported render layer loads models concurrently and hands work to the render thread.
-    api "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:${coroutines_version}"
+    // Pure JVM 3D model + rendering core; compile-time isolated from Minecraft and NeoForge.
+    api project(':glb-core')
     // NPC scripting: JSR-223 engine, standalone because the JDK removed Nashorn in 15.
     implementation "org.openjdk.nashorn:nashorn-core:${nashorn_version}"
 
@@ -90,41 +128,66 @@ dependencies {
     jarJar "org.jetbrains.kotlinx:kotlinx-serialization-core-jvm:${serialization_version}"
     jarJar "org.jetbrains.kotlinx:kotlinx-serialization-json-jvm:${serialization_version}"
     jarJar "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:${coroutines_version}"
-    jarJar "org.openjdk.nashorn:nashorn-core:${nashorn_version}"
-    // Nashorn needs ASM at runtime, and jarJar only embeds the coordinates it is given (no transitive resolution).
-    jarJar "org.ow2.asm:asm:${asm_version}"
-    jarJar "org.ow2.asm:asm-commons:${asm_version}"
-    jarJar "org.ow2.asm:asm-tree:${asm_version}"
-    jarJar "org.ow2.asm:asm-util:${asm_version}"
-    jarJar "org.ow2.asm:asm-analysis:${asm_version}"
+    // The pinned NeoForge runtime already carries Nashorn 15.4 and ASM in its launcher libraries.
 }
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
 }
 
-tasks.register('layoutSelfTest', JavaExec) {
-    group = 'verification'
-    description = 'Checks the ported std140/std430 layout math with no Minecraft and no test framework.'
-    mainClass = 'top.fifthlight.blazerod.render.common.layout.test.LayoutSelfTestKt'
-    // The layout code touches joml and fastutil only, both of which Minecraft already contributes.
-    classpath = sourceSets.main.output + configurations.compileClasspath
+// Standalone tests must resolve the same library versions as NeoForge (not Nashorn's older ASM).
+configurations.testCompileClasspath.shouldResolveConsistentlyWith(configurations.compileClasspath)
+configurations.testRuntimeClasspath.shouldResolveConsistentlyWith(configurations.compileClasspath)
+
+tasks.named('processResources') {
+    def metadata = [mod_name: mod_name, mod_version: mod_version, mod_description: mod_description]
+    inputs.properties(metadata)
+    filesMatching('META-INF/neoforge.mods.toml') { expand(metadata) }
+    // Ship the same scene runner used by the offline scene checker with the server mod.
+    from('examples/scripts/shared/scene.js') { into 'glbrender/scripts' }
+    // Only the official CesiumMan sample belongs in the distribution, not the dev model directory.
+    from('test-models/CesiumMan.glb') {
+        into 'assets/glbrender/defaults'
+        rename { 'cesium.glb' }
+    }
 }
 
-tasks.register('glSelfTest', JavaExec) {
+tasks.register('layoutSelfTest') {
     group = 'verification'
-    description = 'Runs the GL shim against an offscreen GLFW context, without Minecraft.'
-    mainClass = 'com.huashanlunjian.glbrender.tools.GlSelfTestKt'
-    // The shim speaks Minecraft's VertexFormat and ResourceLocation, so the game jar is part of what
-    // this test links against; natives come from the runtime classpath.
-    classpath = sourceSets.main.output + configurations.compileClasspath + configurations.runtimeClasspath
+    description = 'Checks the ported std140/std430 layout math in :glb-core with no Minecraft.'
+    dependsOn ':glb-core:layoutSelfTest'
+}
+
+tasks.register('glSelfTest') {
+    group = 'verification'
+    description = 'Runs the GL shim against an offscreen GLFW context in :glb-core with no Minecraft.'
+    dependsOn ':glb-core:glSelfTest'
+}
+
+tasks.register('renderEngineSelfTest') {
+    group = 'verification'
+    description = 'Verifies R0 API closure and R1 GlbRenderEngine/RenderSurface in :glb-core with no Minecraft.'
+    dependsOn ':glb-core:renderEngineSelfTest'
+}
+
+tasks.register('assetPoseSelfTest') {
+    group = 'verification'
+    description = 'Verifies R2 asset/handle/hot-reload and R3 pose/socket layers in :glb-core with no Minecraft.'
+    dependsOn ':glb-core:assetPoseSelfTest'
+}
+
+tasks.register('aiPackVerify') {
+    group = 'verification'
+    description = 'Audits all 16 AI pack GLBs, or verifies shared motion on candidates with -PriggedDir. Uses the offscreen engine without Minecraft.'
+    dependsOn ':glb-core:aiPackVerify'
 }
 
 tasks.register('offscreenRender', JavaExec) {
     group = 'verification'
     description = 'Renders a GLB offscreen through the ported renderer and writes a PNG, without Minecraft.'
     mainClass = 'com.huashanlunjian.glbrender.tools.OffscreenRenderKt'
-    classpath = sourceSets.main.output + configurations.compileClasspath + configurations.runtimeClasspath
+    classpath = sourceSets.main.output + project(':glb-core').sourceSets.main.output +
+        configurations.compileClasspath + project(':glb-core').configurations.testRuntimeClasspath
     def glb = gradle.startParameter.projectProperties['glb'] ?: 'test-models/deepseek-chan.glb'
     args glb
     // Optional clip preview: -Pclip=<glTF clip name> -Ptime=<seconds into the clip>.
@@ -156,9 +219,10 @@ tasks.register('glbEditor', JavaExec) {
     group = 'verification'
     description = 'Standalone GLB animation editor; -Pstrip writes a contact sheet instead of opening a window.'
     mainClass = 'com.huashanlunjian.glbrender.tools.editor.GlbEditorMainKt'
-    // The viewport is an offscreen FBO read back into a BufferedImage, so this needs exactly what
-    // offscreenRender needs: the ported renderer plus Minecraft's LWJGL natives.
-    classpath = sourceSets.main.output + configurations.compileClasspath + configurations.runtimeClasspath
+    // The viewport is an offscreen FBO read back into a BufferedImage, so this needs the ported renderer
+    // plus LWJGL natives from :glb-core's testRuntimeClasspath (works offline without DevLaunch).
+    classpath = sourceSets.main.output + project(':glb-core').sourceSets.main.output +
+        configurations.compileClasspath + project(':glb-core').configurations.testRuntimeClasspath
     def props = gradle.startParameter.projectProperties
     args '--glb=' + (props['glb'] ?: 'run/models/arms.glb')
     if (props['clip']) args '--clip=' + props['clip']
@@ -166,6 +230,57 @@ tasks.register('glbEditor', JavaExec) {
     if (props['frames']) args '--frames=' + props['frames']
     if (props['size']) args '--size=' + props['size']
     if (props['out']) args '--out=' + props['out']
+}
+
+tasks.register('modelInstallSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Checks fresh install, upgrades and model discovery using the packaged mod in empty instances.'
+    mainClass = 'com.huashanlunjian.glbrender.npc.ModelInstallSelfTestKt'
+    // Use the real mod JAR, not main.output, so missing resources fail this test.
+    classpath = sourceSets.test.output + files(tasks.named('jar')) + configurations.compileClasspath
+    args file('test-models/CesiumMan.glb').absolutePath
+}
+
+tasks.named('check') { dependsOn 'modelInstallSelfTest' }
+
+tasks.register('npcSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies N0-N4 NPC data/NBT migration, control leases, locomotion/facing/action, rules, and boundaries without Minecraft.'
+    mainClass = 'com.huashanlunjian.glbrender.tools.NpcSelfTestKt'
+    classpath = sourceSets.main.output + configurations.compileClasspath
+    args projectDir.absolutePath
+}
+
+tasks.register('behaviorSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies Wave B1-B3 NPC behavior abstractions, state machines, registries, NBT/wire compatibility, and zero-MC boundaries without Minecraft.'
+    mainClass = 'com.huashanlunjian.glbrender.tools.BehaviorSelfTestKt'
+    classpath = sourceSets.main.output + configurations.compileClasspath
+    args projectDir.absolutePath
+}
+
+tasks.register('stageSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies S0-S4 staging math/specs, timeline/timers/cast, camera/effect state machines, packet mapping, and boundaries without Minecraft.'
+    mainClass = 'com.huashanlunjian.glbrender.tools.StageSelfTestKt'
+    classpath = sourceSets.main.output + configurations.compileClasspath
+    args projectDir.absolutePath
+}
+
+tasks.register('netSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies P0-P4 network gateway, client event bridge, edit session security, wire codecs, and boundaries without Minecraft.'
+    mainClass = 'com.huashanlunjian.glbrender.tools.NetSelfTestKt'
+    classpath = sourceSets.main.output + configurations.compileClasspath
+    args projectDir.absolutePath
+}
+
+tasks.register('uiSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies U0-U4 pure-JVM UI navigation, pluggable tab/sub-screen registries, paging/formatters, and static UI boundaries without Minecraft.'
+    mainClass = 'com.huashanlunjian.glbrender.tools.UiSelfTestKt'
+    classpath = sourceSets.main.output + configurations.compileClasspath
+    args projectDir.absolutePath
 }
 
 tasks.register('scriptSelfTest', JavaExec) {
@@ -208,12 +323,20 @@ tasks.register('sceneSelfTest', JavaExec) {
     classpath = sourceSets.main.output + configurations.compileClasspath
 }
 
+tasks.register('refactorE2eTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs cross-layer E2E verification across R/N/S/P using the 16-model AI pack and ai_summit show without Minecraft.'
+    mainClass = 'com.huashanlunjian.glbrender.tools.RefactorE2eTestKt'
+    classpath = sourceSets.main.output + configurations.compileClasspath
+    args projectDir.absolutePath
+}
+
 tasks.register('glbDump', JavaExec) {
     group = 'verification'
     description = 'Parses a GLB with the ported model layer only, without launching Minecraft.'
     mainClass = 'com.huashanlunjian.glbrender.tools.GlbDumpKt'
-    // Minecraft's own libraries (joml, fastutil) are on the compile classpath via ModDevGradle.
-    classpath = sourceSets.main.output + configurations.compileClasspath
+    // Include :glb-core output so META-INF/services/ModelFileLoader is on the classpath without full runtimeClasspath.
+    classpath = sourceSets.main.output + project(':glb-core').sourceSets.main.output + configurations.compileClasspath
     // Not named "model": project.property('model') resolves to Gradle's own project member, not -Pmodel.
     def glb = gradle.startParameter.projectProperties['glb'] ?: 'test-models/InterpolationTest.glb'
     args glb
@@ -223,13 +346,18 @@ tasks.register('glbRename', JavaExec) {
     group = 'verification'
     description = 'Renames a rig\'s humanoid joints to the standard Mixamo names; -Pglb=<source> -Pout=<target>.'
     mainClass = 'com.huashanlunjian.glbrender.tools.GlbRenameKt'
-    classpath = sourceSets.main.output + configurations.compileClasspath
+    classpath = sourceSets.main.output + project(':glb-core').sourceSets.main.output + configurations.compileClasspath
     args gradle.startParameter.projectProperties['glb'] ?: 'test-models/deepseek-chan.glb'
     def out = gradle.startParameter.projectProperties['out']
     if (out) args out
 }
 
 jar {
+    // Bundle :glb-core classes, shaders, and SPI service descriptors directly into the mod jar so
+    // Minecraft's ModResourcePack and ServiceLoader see everything inside one mod artifact.
+    dependsOn ':glb-core:classes'
+    from(project(':glb-core').sourceSets.main.output)
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     // Keep the FML-side mod metadata readable in a stable order.
     manifest {
         attributes([

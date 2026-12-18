@@ -1,19 +1,15 @@
 package com.huashanlunjian.glbrender.client.npc.editor
 
 import com.huashanlunjian.glbrender.npc.GlbNpcAdvanced
-import net.minecraft.client.gui.screens.Screen
 
 /**
- * CustomNPC `SubGuiNpcSound`: the NPC's voice ids. Idle drives the vanilla ambient-sound cadence, angry is played on a
- * successful attack, and hurt/death/step replace the vanilla sounds. An empty id keeps the vanilla behavior, so a
- * fresh NPC sounds exactly like it did before this tab existed. Only registered sound ids resolve (the entity looks
- * them up in the built-in registry); arbitrary custom sound files are not supported.
+ * CustomNPC `SubGuiNpcSound`: edits the NPC's registered sound ids (idle/angry/hurt/death/step) and pitch lock.
  */
 class GlbSoundsSubScreen(
     advanced: GlbNpcAdvanced,
     onCommit: () -> Unit,
-    returnTo: () -> Screen?,
-) : GlbAdvancedSubScreen("Sounds", advanced, onCommit, returnTo) {
+    onNavigateBack: () -> Unit,
+) : GlbAdvancedSubScreen("Sounds", advanced, onCommit, onNavigateBack) {
 
     override fun build() {
         var y = 30
@@ -29,8 +25,8 @@ class GlbSoundsSubScreen(
         y += 30
         label(20, y + 5, "Disable pitch")
         toggle(150, y, 60, advanced.disablePitch) { advanced.disablePitch = it }
-        label(220, y + 5, "Play every sound at pitch 1.0", COLOR_DIM)
-        label(20, 190, "Blank = vanilla. Ids must exist in the sound registry.", COLOR_DIM)
+        hint(220, y + 5, "Play every sound at pitch 1.0")
+        hint(20, 190, "Blank = vanilla. Ids must exist in the sound registry.")
     }
 
     private fun soundRow(y: Int, name: String, value: String, assign: (String) -> Unit) {

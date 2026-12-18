@@ -2,28 +2,62 @@ package com.huashanlunjian.glbrender.npc.script
 
 import org.openjdk.nashorn.api.scripting.ClassFilter
 import org.openjdk.nashorn.api.scripting.NashornScriptEngineFactory
+import java.util.concurrent.CopyOnWriteArrayList
 import javax.script.ScriptEngine
 
 /**
- * Creates the JSR-223 engines the script host runs on. Nashorn is a bundled (JarJar) dependency because the JDK
- * removed its engine in 15; if it is missing the mod degrades to "scripts do nothing" instead of failing to load.
+ * Registry and factory for script runtime engines.
  *
- * Scripts get no Java interop: `--no-java` removes `Java.type`/`Packages`, and the [ClassFilter] rejects every class
- * as a second line of defence. Syntax extensions (`for each`, conditional catch) are off so a script stays portable.
+ * Ships with the sandboxed Nashorn JavaScript provider (`--no-java`, `--no-syntax-extensions`, reject-all
+ * [ClassFilter]). Additional runtimes can be registered via [registerProvider] without changing [GlbScriptHost].
  */
 object GlbScriptEngines {
     const val JAVASCRIPT = "js"
 
-    private val factory: NashornScriptEngineFactory? by lazy {
+    private val nashornFactory: NashornScriptEngineFactory? by lazy {
         runCatching { NashornScriptEngineFactory() }.getOrNull()
     }
 
-    val available: Boolean
-        get() = factory != null
+    private val nashornProvider: ScriptEngineProvider = object : ScriptEngineProvider {
+        override val languageIds: Set<String> = setOf("js", "javascript", "ecmascript")
+        override val available: Boolean get() = nashornFactory != null
+        override fun create(): ScriptRuntimeEngine? = createNashornEngine()?.let { wrap(it, JAVASCRIPT) }
+    }
 
+    private val customProviders = CopyOnWriteArrayList<ScriptEngineProvider>()
+
+    val available: Boolean
+        get() = nashornProvider.available
+
+    fun registerProvider(provider: ScriptEngineProvider) {
+        if (provider !in customProviders) customProviders.add(provider)
+    }
+
+    fun unregisterProvider(provider: ScriptEngineProvider) {
+        customProviders.remove(provider)
+    }
+
+    /** Creates a [ScriptRuntimeEngine] for [language], checking custom providers first then built-in Nashorn. */
+    fun createRuntime(language: String): ScriptRuntimeEngine? {
+        val key = language.trim().lowercase()
+        if (key.isEmpty()) return null
+        for (provider in customProviders) {
+            if (provider.available && key in provider.languageIds) return provider.create()
+        }
+        return if (key in nashornProvider.languageIds) nashornProvider.create() else null
+    }
+
+    /** Legacy JSR-223 entry point retained for existing callers (`ScriptSelfTest`, `SceneHarness`). */
     fun create(language: String): ScriptEngine? {
-        if (language.lowercase() !in setOf("js", "javascript", "ecmascript")) return null
-        val factory = factory ?: return null
+        if (language.trim().lowercase() !in nashornProvider.languageIds) return null
+        return createNashornEngine()
+    }
+
+    fun wrap(engine: ScriptEngine, languageId: String = JAVASCRIPT): ScriptRuntimeEngine =
+        Jsr223ScriptRuntimeEngine(languageId, engine)
+
+    private fun createNashornEngine(): ScriptEngine? {
+        val factory = nashornFactory ?: return null
         return factory.getScriptEngine(
             arrayOf("--no-java", "--no-syntax-extensions"),
             javaClass.classLoader,

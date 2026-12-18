@@ -1,0 +1,23 @@
+Cesium Man (CesiumMan.glb), copyright 2017 Cesium.
+Distributed unchanged as cesium.glb in Violet's NPC.
+Source: https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/CesiumMan
+Creative Commons Attribution 4.0 International (CC BY 4.0):
+https://creativecommons.org/licenses/by/4.0/legalcode
+
+Cesium logo, copyright 2015 Cesium. Separate mark notice from
+https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/LICENSES/LicenseRef-LegalMark-Cesium.txt
+
+Use of Logo or Trademark Image owned by Cesium
+
+The logo or trademark incorporated into this content is owned by
+Cesium and is used by permission in accordance with the
+Legal Mark Usage Guidelines at
+https://github.com/AnalyticalGraphicsInc/cesium/wiki/CesiumTrademark.pdf.
+
+Use in this model do not change the license of the model. The model
+license does not confer any usage rights on the Mark beyond that
+specified in the Guidelines. In particular, there is no right to
+use the Mark in any other context based on the usage here.
+
+Cesium reserves the right to remove the Mark or unilaterally
+change the terms of use.

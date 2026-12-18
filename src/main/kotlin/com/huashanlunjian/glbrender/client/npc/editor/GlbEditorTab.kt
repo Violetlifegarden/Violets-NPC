@@ -1,22 +1,15 @@
 package com.huashanlunjian.glbrender.client.npc.editor
 
+import com.huashanlunjian.glbrender.client.ui.kit.FormBuilder
+import com.huashanlunjian.glbrender.client.ui.kit.UiTheme
 import net.minecraft.client.gui.components.AbstractWidget
-import net.minecraft.client.gui.components.Button
-import net.minecraft.client.gui.components.EditBox
-import net.minecraft.network.chat.Component
 
 /**
- * One editor tab (Display / Stats / AI / Inventory / Advanced / Global), authored CustomNPC-style: a flat list of
- * absolute-coord [GlbLabel]s plus the interactive widgets, laid out with labels on the left and controls on the right
- * at ~22px row pitch, using the full 420px panel width like CNPC's tab bodies.
+ * Base class for one pluggable NPC editor tab (Display / Stats / AI / Inventory / Advanced / Global or extension).
  *
- * The widgets are built relative to [guiLeft]/[guiTop], which [rebuild] supplies when the host screen is sized in
- * `init()`. The host then adds every widget to its own list and toggles [widgets] visibility when the tab is selected,
- * drawing only the active tab's [labels].
- *
- * Helper split by intent: [stubButton]/[stubField]/[stubCycle]/[stubYesNo]/[stubStepper] build NON-functional
- * placeholders (the bulk of the replicated screens — CNPC controls we deliberately do not implement); [stepper]/
- * [toggle]/[modelCycle] wire the few controls backed by our already-implemented features.
+ * Delegates all control construction to [FormBuilder] bound to `(guiLeft, guiTop)` supplied by [rebuild]. Functional
+ * helpers are split cleanly across [configForm], [statsForm], and [aiForm] so each mutating control commits its owning
+ * payload block without duplicating widget boilerplate.
  */
 abstract class GlbEditorTab(protected val ctx: GlbEditorContext) {
     abstract val title: String
@@ -29,6 +22,20 @@ abstract class GlbEditorTab(protected val ctx: GlbEditorContext) {
 
     val widgets: List<AbstractWidget> get() = _widgets
     val labels: List<GlbLabel> get() = _labels
+
+    /** Raw form builder relative to `(guiLeft, guiTop)` with no automatic commit hook. */
+    protected val form: FormBuilder = FormBuilder(
+        fontProvider = { ctx.font() },
+        originX = { guiLeft },
+        originY = { guiTop },
+        addWidget = { _widgets.add(it) },
+        addLabel = { _labels.add(it) },
+    )
+
+    /** Form views wired to commit the corresponding NPC data section after each change. */
+    protected val configForm: FormBuilder = form.withAutoCommit { ctx.applyConfig() }
+    protected val statsForm: FormBuilder = form.withAutoCommit { ctx.applyStats() }
+    protected val aiForm: FormBuilder = form.withAutoCommit { ctx.applyAi() }
 
     protected abstract fun build()
 
@@ -44,97 +51,59 @@ abstract class GlbEditorTab(protected val ctx: GlbEditorContext) {
         _widgets.forEach { it.visible = visible }
     }
 
-    protected fun label(x: Int, y: Int, text: String, color: Int = COLOR_LABEL) {
-        _labels.add(GlbLabel(guiLeft + x, guiTop + y, text, color))
-    }
+    protected fun label(x: Int, y: Int, text: String, color: Int = COLOR_LABEL) = form.label(x, y, text, color)
 
-    // --- functional controls (existing features) ---
+    // --- functional config controls ---
 
-    /** Stepper whose new value is pushed straight to a ctx field via [assign], then committed. */
-    protected fun stepper(x: Int, y: Int, w: Int, initial: Float, step: Float, min: Float, max: Float, decimals: Int, assign: (Float) -> Unit) {
-        add(
-            GlbStepper(guiLeft + x, guiTop + y, w, initial, step, min, max, { ctx.fmt(it, decimals) }) { value ->
-                assign(value)
-                ctx.applyConfig()
-            },
-        )
+    protected fun stepper(
+        x: Int,
+        y: Int,
+        w: Int,
+        initial: Float,
+        step: Float,
+        min: Float,
+        max: Float,
+        decimals: Int,
+        assign: (Float) -> Unit,
+    ) {
+        configForm.floatStepper(x, y, w, initial, step, min, max, decimals, assign)
     }
 
     protected fun toggle(x: Int, y: Int, w: Int, initial: Boolean, assign: (Boolean) -> Unit) {
-        add(
-            GlbToggleYesNo(guiLeft + x, guiTop + y, w, initial) { value ->
-                assign(value)
-                ctx.applyConfig()
-            },
-        )
+        configForm.toggle(x, y, w, initial, assign)
     }
 
-    /** Editable text field that commits its value to [assign] (then the whole config) on Enter. */
+    /** Editable text field that commits on Enter and on blur (with dirty-value deduplication). */
     protected fun textField(x: Int, y: Int, w: Int, initial: String, assign: (String) -> Unit) {
-        add(
-            GlbCommitField(ctx.font(), guiLeft + x, guiTop + y, w, initial) { value ->
-                assign(value)
-                ctx.applyConfig()
-            },
-        )
+        configForm.textField(x, y, w, initial, commitOnBlur = true, assign = assign)
     }
 
     protected fun modelCycle(x: Int, y: Int, w: Int) {
         val options = ctx.modelIds.toTypedArray()
         val initial = options.indexOf(ctx.currentModelId()).coerceAtLeast(0)
-        add(
-            GlbCycleButton(guiLeft + x, guiTop + y, w, options, initial) { index ->
-                options.getOrNull(index)?.let(ctx::applyModel)
-            },
-        )
+        form.cycle(x, y, w, options, initial) { index ->
+            options.getOrNull(index)?.let(ctx::applyModel)
+        }
     }
 
-    /** A real cycle button over a fixed [options] list; the new index is pushed to [assign], then the config committed. */
     protected fun cycleOption(x: Int, y: Int, w: Int, options: Array<String>, initial: Int, assign: (Int) -> Unit) {
-        add(
-            GlbCycleButton(guiLeft + x, guiTop + y, w, options, initial.coerceIn(0, options.lastIndex)) { index ->
-                assign(index)
-                ctx.applyConfig()
-            },
-        )
+        configForm.cycle(x, y, w, options, initial, assign)
     }
 
-    /**
-     * Animation-preview cycle over the current model's clips (`Auto` = empty = normal state machine). Reads the list
-     * live so it stays correct after a model switch; the new name is pushed to [GlbEditorContext.clip] and committed.
-     */
     protected fun clipCycle(x: Int, y: Int, w: Int) {
-        add(
-            GlbClipCycleButton(guiLeft + x, guiTop + y, w, { ctx.clipNames() }, { ctx.clip }) { name ->
-                ctx.clip = name
-                ctx.applyConfig()
-            },
-        )
+        configForm.clipCycle(x, y, w, { ctx.clipNames() }, { ctx.clip }) { name ->
+            ctx.clip = name
+        }
     }
 
-    /** A real button that runs [onPress]; unlike [stubButton] it is backed by an actual action. */
     protected fun button(x: Int, y: Int, w: Int, text: String, onPress: () -> Unit) {
-        add(Button.builder(Component.literal(text)) { onPress() }.bounds(guiLeft + x, guiTop + y, w, 20).build())
+        form.button(x, y, w, text, onPress = onPress)
     }
 
-    // --- functional Stats controls (the GlbNpcStats block; each change commits a SetStatsPacket) ---
+    // --- functional Stats controls ---
 
-    protected fun statsStepper(
-        x: Int,
-        y: Int,
-        w: Int,
-        initial: Int,
-        step: Int,
-        min: Int,
-        max: Int,
-        assign: (Int) -> Unit,
-    ) {
-        add(
-            GlbStepper(guiLeft + x, guiTop + y, w, initial.toFloat(), step.toFloat(), min.toFloat(), max.toFloat(), { ctx.fmt(it, 0) }) { value ->
-                assign(value.toInt())
-                ctx.applyStats()
-            },
-        )
+    protected fun statsStepper(x: Int, y: Int, w: Int, initial: Int, step: Int, min: Int, max: Int, assign: (Int) -> Unit) {
+        statsForm.intStepper(x, y, w, initial, step, min, max, assign)
     }
 
     protected fun statsStepperF(
@@ -148,104 +117,55 @@ abstract class GlbEditorTab(protected val ctx: GlbEditorContext) {
         decimals: Int,
         assign: (Float) -> Unit,
     ) {
-        add(
-            GlbStepper(guiLeft + x, guiTop + y, w, initial, step, min, max, { ctx.fmt(it, decimals) }) { value ->
-                assign(value)
-                ctx.applyStats()
-            },
-        )
+        statsForm.floatStepper(x, y, w, initial, step, min, max, decimals, assign)
     }
 
     protected fun statsToggle(x: Int, y: Int, w: Int, initial: Boolean, assign: (Boolean) -> Unit) {
-        add(
-            GlbToggleYesNo(guiLeft + x, guiTop + y, w, initial) { value ->
-                assign(value)
-                ctx.applyStats()
-            },
-        )
+        statsForm.toggle(x, y, w, initial, assign)
     }
 
     protected fun statsCycle(x: Int, y: Int, w: Int, options: Array<String>, initial: Int, assign: (Int) -> Unit) {
-        add(
-            GlbCycleButton(guiLeft + x, guiTop + y, w, options, initial.coerceIn(0, options.lastIndex)) { index ->
-                assign(index)
-                ctx.applyStats()
-            },
-        )
+        statsForm.cycle(x, y, w, options, initial, assign)
     }
 
-    // --- functional AI controls (the GlbNpcAi block; each change commits a SetAiPacket) ---
+    // --- functional AI controls ---
 
-    protected fun aiStepper(
-        x: Int,
-        y: Int,
-        w: Int,
-        initial: Int,
-        step: Int,
-        min: Int,
-        max: Int,
-        assign: (Int) -> Unit,
-    ) {
-        add(
-            GlbStepper(guiLeft + x, guiTop + y, w, initial.toFloat(), step.toFloat(), min.toFloat(), max.toFloat(), { ctx.fmt(it, 0) }) { value ->
-                assign(value.toInt())
-                ctx.applyAi()
-            },
-        )
+    protected fun aiStepper(x: Int, y: Int, w: Int, initial: Int, step: Int, min: Int, max: Int, assign: (Int) -> Unit) {
+        aiForm.intStepper(x, y, w, initial, step, min, max, assign)
     }
 
     protected fun aiToggle(x: Int, y: Int, w: Int, initial: Boolean, assign: (Boolean) -> Unit) {
-        add(
-            GlbToggleYesNo(guiLeft + x, guiTop + y, w, initial) { value ->
-                assign(value)
-                ctx.applyAi()
-            },
-        )
+        aiForm.toggle(x, y, w, initial, assign)
     }
 
     protected fun aiCycle(x: Int, y: Int, w: Int, options: Array<String>, initial: Int, assign: (Int) -> Unit) {
-        add(
-            GlbCycleButton(guiLeft + x, guiTop + y, w, options, initial.coerceIn(0, options.lastIndex)) { index ->
-                assign(index)
-                ctx.applyAi()
-            },
-        )
+        aiForm.cycle(x, y, w, options, initial, assign)
     }
 
     // --- placeholder controls (CNPC buttons we do not implement) ---
 
     protected fun stubButton(x: Int, y: Int, w: Int, text: String) {
-        add(Button.builder(Component.literal(text)) {}.bounds(guiLeft + x, guiTop + y, w, 20).build())
+        form.stubButton(x, y, w, text)
     }
 
     protected fun stubField(x: Int, y: Int, w: Int, text: String = "") {
-        val box = EditBox(ctx.font(), guiLeft + x, guiTop + y, w, 18, Component.literal(text))
-        box.setEditable(false)
-        box.value = text
-        add(box)
+        form.stubField(x, y, w, text)
     }
 
-    /** A cycle button that does nothing — a placeholder for CNPC's option cycler. */
     protected fun stubCycle(x: Int, y: Int, w: Int, vararg options: String) {
-        stubButton(x, y, w, options.firstOrNull() ?: "")
+        form.stubCycle(x, y, w, *options)
     }
 
     protected fun stubYesNo(x: Int, y: Int, w: Int, initial: Boolean = true) {
-        stubButton(x, y, w, if (initial) "Yes" else "No")
+        form.stubYesNo(x, y, w, initial)
     }
 
-    /** An arrow stepper that does nothing — a placeholder for CNPC's [L/R] control. */
     protected fun stubStepper(x: Int, y: Int, w: Int, text: String) {
-        stubButton(x, y, w, "< $text >")
-    }
-
-    private fun <T : AbstractWidget> add(widget: T): T {
-        _widgets.add(widget)
-        return widget
+        form.stubStepper(x, y, w, text)
     }
 
     companion object {
-        const val COLOR_LABEL = 0xE0E0E0
+        const val COLOR_LABEL = UiTheme.COLOR_LABEL
 
         const val SCALE_STEP = 0.05f
         const val SCALE_MIN = 0.01f

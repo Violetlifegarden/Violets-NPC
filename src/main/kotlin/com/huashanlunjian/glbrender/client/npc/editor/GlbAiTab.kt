@@ -1,6 +1,7 @@
 package com.huashanlunjian.glbrender.client.npc.editor
 
 import com.huashanlunjian.glbrender.npc.GlbNpcAi
+import com.huashanlunjian.glbrender.npc.movement.MovementPatterns
 
 /**
  * AI tab — CustomNPC `GuiNpcAI`'s two-column layout (labels + right-aligned controls). Every switch here is wired:
@@ -15,7 +16,16 @@ class GlbAiTab(ctx: GlbEditorContext) : GlbEditorTab(ctx) {
         // Left column.
         var y = 6
         label(5, y + 5, "Wander")
-        toggle(86, y, 60, ctx.wander) { ctx.wander = it }
+        toggle(86, y, 60, ctx.wander) { enabled ->
+            ctx.wander = enabled
+            if (enabled && ctx.ai.movingType == MovementPatterns.STANDING) {
+                ctx.ai.movingType = MovementPatterns.WANDERING
+                ctx.applyAi()
+            } else if (!enabled && ctx.ai.movingType == MovementPatterns.WANDERING) {
+                ctx.ai.movingType = MovementPatterns.STANDING
+                ctx.applyAi()
+            }
+        }
         y += 22
         label(5, y + 5, "Follow owner")
         toggle(86, y, 60, ctx.followOwner) { ctx.followOwner = it }
@@ -67,6 +77,12 @@ class GlbAiTab(ctx: GlbEditorContext) : GlbEditorTab(ctx) {
         // Animation preview over the model's own clip names, so every clip a rig ships can be reviewed in-game.
         label(150, r + 5, "Animation")
         clipCycle(215, r, 190)
+        r += 22
+        label(150, r + 5, "Item priority")
+        aiToggle(230, r, 60, ctx.ai.interactItemPriority) { ctx.ai.interactItemPriority = it }
+        r += 22
+        label(150, r + 5, "Combat AI")
+        button(230, r, 60, "Edit") { ctx.openStatsSub(GlbStatsSubScreen.SECTION_COMBAT_AI) }
     }
 
     companion object {

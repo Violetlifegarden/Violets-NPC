@@ -1,26 +1,20 @@
 package com.huashanlunjian.glbrender.npc.net
 
-import com.huashanlunjian.glbrender.npc.GlbNpcClientHooks
+import com.huashanlunjian.glbrender.net.bridge.ClientNetEvent
+import com.huashanlunjian.glbrender.net.transport.ServerPacketGuards
 import com.huashanlunjian.glbrender.npc.world.GlbNpcWorldData
 import com.huashanlunjian.glbrender.npc.world.GlbNpcWorldEvents
-import com.mojang.logging.LogUtils
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.network.RegistryFriendlyByteBuf
 import net.minecraft.network.codec.StreamCodec
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload
 import net.minecraft.resources.ResourceLocation
-import net.minecraft.server.level.ServerPlayer
 import net.neoforged.neoforge.network.handling.IPayloadContext
 
 /**
- * World-level data sync. Unlike the per-NPC edit packets (which ride the entity's own `SynchedEntityData`), the
- * faction/dialog/linked-name/transport tables belong to no entity, so they travel explicitly:
- *
- *  - [SyncWorldDataPacket] is the full S2C snapshot, sent at login and after every edit, and is also what feeds the
- *    client-side cache the editors and the dialog chooser read;
- *  - [SetWorldSectionPacket] replaces one section wholesale. The whole-section shape (rather than add/remove verbs)
- *    keeps ids allocated consistently and makes the server's clamp the single source of truth. Global edits are
- *    op-gated (permission level 2), matching CNPC's world managers.
+ * World-level data sync:
+ *  - [SyncWorldDataPacket] is the full S2C snapshot sent at login and after every edit;
+ *  - [SetWorldSectionPacket] replaces one section wholesale (op-gated at permission level 2).
  */
 data class SyncWorldDataPacket(val tag: CompoundTag) : CustomPacketPayload {
     override fun type(): CustomPacketPayload.Type<out CustomPacketPayload> = TYPE
@@ -35,7 +29,7 @@ data class SyncWorldDataPacket(val tag: CompoundTag) : CustomPacketPayload {
         )
 
         fun handleClient(packet: SyncWorldDataPacket, context: IPayloadContext) {
-            context.enqueueWork { GlbNpcClientHooks.applyWorldData?.invoke(packet.tag) }
+            ServerPacketGuards.dispatchClient(context, ClientNetEvent.WorldDataSynced(packet.tag))
         }
     }
 }
@@ -60,13 +54,12 @@ data class SetWorldSectionPacket(val section: Int, val tag: CompoundTag) : Custo
         )
 
         fun handle(packet: SetWorldSectionPacket, context: IPayloadContext) {
-            context.enqueueWork {
-                val player = context.player() as? ServerPlayer ?: return@enqueueWork
-                if (!player.hasPermissions(EDIT_PERMISSION_LEVEL)) {
-                    LOGGER.warn("glbrender: rejected world section {} from {} (not op)", packet.section, player.name)
-                    return@enqueueWork
-                }
-                if (packet.section !in 0 until GlbNpcWorldData.SECTION_COUNT) return@enqueueWork
+            ServerPacketGuards.withOpPermission(
+                context = context,
+                minLevel = EDIT_PERMISSION_LEVEL,
+                actionName = "set_world_section(${packet.section})",
+            ) { player ->
+                if (packet.section !in 0 until GlbNpcWorldData.SECTION_COUNT) return@withOpPermission
                 val data = GlbNpcWorldData.get(player.server)
                 data.replaceSection(packet.section, packet.tag)
                 // Broadcast the clamped result so every client (including the editor's) converges on the same ids.
@@ -75,5 +68,3 @@ data class SetWorldSectionPacket(val section: Int, val tag: CompoundTag) : Custo
         }
     }
 }
-
-private val LOGGER = LogUtils.getLogger()

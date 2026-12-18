@@ -1,21 +1,19 @@
 package com.huashanlunjian.glbrender.client.npc.editor
 
+import com.huashanlunjian.glbrender.client.ui.core.UiFormatters
+import com.huashanlunjian.glbrender.client.ui.kit.UiTheme
 import com.huashanlunjian.glbrender.npc.GlbNpcAdvanced
 import com.huashanlunjian.glbrender.npc.GlbNpcMark
 import net.minecraft.client.gui.GuiGraphics
-import net.minecraft.client.gui.screens.Screen
-import java.util.Locale
 
 /**
- * CustomNPC `GuiNPCMarks`: nine mark slots, each a type (None / question / exclamation / pointer / skull / cross /
- * star) and a color. Non-None marks are drawn in a row above the NPC's name tag by `GlbNpcRenderer`. Colors use the
- * pack format's 6-digit hex form; the little swatch next to each field previews the parsed value.
+ * CustomNPC `GuiNPCMarks`: nine mark slots, each a type and 6-digit hex color with an inline preview swatch.
  */
 class GlbMarksSubScreen(
     advanced: GlbNpcAdvanced,
     onCommit: () -> Unit,
-    returnTo: () -> Screen?,
-) : GlbAdvancedSubScreen("Marks", advanced, onCommit, returnTo) {
+    onNavigateBack: () -> Unit,
+) : GlbAdvancedSubScreen("Marks", advanced, onCommit, onNavigateBack) {
 
     override fun build() {
         var y = 28
@@ -24,33 +22,22 @@ class GlbMarksSubScreen(
         y += 20
         for (slot in 0 until GlbNpcAdvanced.MAX_MARKS) {
             val mark = advanced.marks[slot]
-            label(20, y + 5, "${slot + 1}", COLOR_DIM)
-            addRenderableWidget(
-                GlbCycleButton(left + 40, top + y, 120, GlbNpcMark.TYPE_OPTIONS, mark.type) { index ->
-                    mark.type = index
-                    commit()
-                },
-            )
-            text(170, y, 80, hex(mark.color), 6) { value ->
-                val parsed = value.trim().removePrefix("#").toIntOrNull(16)
-                if (parsed != null) mark.color = parsed and 0xFFFFFF
+            hint(20, y + 5, "${slot + 1}")
+            cycle(40, y, 120, GlbNpcMark.TYPE_OPTIONS, mark.type) { index ->
+                mark.type = index
+            }
+            text(170, y, 80, UiFormatters.rgbToHex(mark.color), 6) { value ->
+                UiFormatters.parseRgbHex(value)?.let { mark.color = it }
             }
             y += 18
         }
-        label(20, 214, "Marks appear above the name tag; None hides the slot.", COLOR_DIM)
+        hint(20, 214, "Marks appear above the name tag; None hides the slot.")
     }
 
-    override fun render(g: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
-        super.render(g, mouseX, mouseY, partialTick)
+    override fun renderForeground(g: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
         for (slot in 0 until GlbNpcAdvanced.MAX_MARKS) {
             val y = 48 + slot * 18
-            g.fill(left + 262, top + y + 3, left + 278, top + y + 15, OPAQUE or (advanced.marks[slot].color and 0xFFFFFF))
+            UiTheme.drawColorSwatch(g, left + 262, top + y + 3, 16, 12, advanced.marks[slot].color)
         }
-    }
-
-    private fun hex(color: Int): String = String.format(Locale.ROOT, "%06X", color and 0xFFFFFF)
-
-    private companion object {
-        const val OPAQUE = 0xFF000000.toInt()
     }
 }

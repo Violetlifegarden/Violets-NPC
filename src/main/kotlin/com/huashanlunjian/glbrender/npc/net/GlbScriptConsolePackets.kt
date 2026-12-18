@@ -1,27 +1,22 @@
 package com.huashanlunjian.glbrender.npc.net
 
-import com.huashanlunjian.glbrender.npc.GlbNpc
-import com.huashanlunjian.glbrender.npc.GlbNpcClientHooks
+import com.huashanlunjian.glbrender.net.bridge.ClientNetEvent
+import com.huashanlunjian.glbrender.net.transport.GlbNetwork
+import com.huashanlunjian.glbrender.net.transport.RejectionLogLevel
+import com.huashanlunjian.glbrender.net.transport.ServerPacketGuards
 import com.huashanlunjian.glbrender.npc.script.GlbNpcScripts
 import com.huashanlunjian.glbrender.npc.script.GlbScriptConsoleSection
 import com.huashanlunjian.glbrender.npc.script.GlbScriptConsoleSnapshot
-import com.mojang.logging.LogUtils
 import net.minecraft.network.RegistryFriendlyByteBuf
 import net.minecraft.network.codec.StreamCodec
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload
 import net.minecraft.resources.ResourceLocation
-import net.minecraft.server.level.ServerPlayer
-import net.neoforged.neoforge.network.PacketDistributor
 import net.neoforged.neoforge.network.handling.IPayloadContext
 
 /**
  * Request/reply pair behind the editor's script console. Scripts run on the server and their captured output only
  * exists there, so the client pulls a snapshot on demand (on open and once a second while the screen is up) instead of
  * the server pushing logs to every client tracking the NPC.
- *
- * The request is authorized exactly like the edit packets ([GlbNpcEditing.canEdit]), so console access follows the
- * editor session: closing the editor (or walking away) ends it. The reply carries only the size-capped snapshot built
- * by [GlbNpcScripts.snapshot].
  */
 data class RequestScriptConsolePacket(val entityId: Int) : CustomPacketPayload {
     override fun type(): CustomPacketPayload.Type<out CustomPacketPayload> = TYPE
@@ -36,20 +31,15 @@ data class RequestScriptConsolePacket(val entityId: Int) : CustomPacketPayload {
         )
 
         fun handle(packet: RequestScriptConsolePacket, context: IPayloadContext) {
-            context.enqueueWork {
-                val player = context.player() as? ServerPlayer ?: return@enqueueWork
-                val npc = player.level().getEntity(packet.entityId) as? GlbNpc ?: return@enqueueWork
-                // The screen polls once a second, so a session that ended while it stayed open (NPC removed, player
-                // walked away) is expected rather than suspicious: debug, not warn, to keep the log usable.
-                if (!GlbNpcEditing.canEdit(player, npc)) {
-                    LOGGER.debug(
-                        "glbrender: script console request for {} from {} has no editing session",
-                        packet.entityId,
-                        player.name,
-                    )
-                    return@enqueueWork
-                }
-                PacketDistributor.sendToPlayer(player, SyncScriptConsolePacket(npc.id, GlbNpcScripts.snapshot(npc)))
+            // The screen polls once a second, so a session that ended while it stayed open (NPC removed, player
+            // walked away) is expected rather than suspicious: debug, not warn, to keep the log usable.
+            ServerPacketGuards.withEditSession(
+                context = context,
+                entityId = packet.entityId,
+                actionName = "request_script_console",
+                rejectionLogLevel = RejectionLogLevel.DEBUG,
+            ) { player, npc ->
+                GlbNetwork.sendToPlayer(player, SyncScriptConsolePacket(npc.id, GlbNpcScripts.snapshot(npc)))
             }
         }
     }
@@ -100,7 +90,10 @@ data class SyncScriptConsolePacket(val entityId: Int, val snapshot: GlbScriptCon
         )
 
         fun handleClient(packet: SyncScriptConsolePacket, context: IPayloadContext) {
-            context.enqueueWork { GlbNpcClientHooks.applyScriptConsole?.invoke(packet) }
+            ServerPacketGuards.dispatchClient(
+                context,
+                ClientNetEvent.ScriptConsoleSynced(packet.entityId, packet.snapshot),
+            )
         }
 
         private fun writeLines(buf: RegistryFriendlyByteBuf, lines: List<String>) {
@@ -114,5 +107,3 @@ data class SyncScriptConsolePacket(val entityId: Int, val snapshot: GlbScriptCon
         }
     }
 }
-
-private val LOGGER = LogUtils.getLogger()

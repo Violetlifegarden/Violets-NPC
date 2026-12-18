@@ -1,0 +1,5 @@
+{
+  "dimensions": {"width": 1, "height": 1, "length": 1},
+  "palette": {"s": "minecraft:stone_bricks"},
+  "slices": [["s"]]
+}

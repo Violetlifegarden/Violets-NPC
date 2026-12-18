@@ -1,0 +1,8 @@
+{
+  "id": "cesium",
+  "model": "models/cesium.glb",
+  "scale": 1.0,
+  "yaw_offset": 0.0,
+  "ground_offset_y": 0.0,
+  "merge_shared_clips": false
+}

@@ -1,6 +1,7 @@
 package com.huashanlunjian.glbrender.npc.net
 
-import com.huashanlunjian.glbrender.npc.GlbNpcClientHooks
+import com.huashanlunjian.glbrender.net.bridge.ClientNetEvent
+import com.huashanlunjian.glbrender.net.transport.ServerPacketGuards
 import net.minecraft.network.RegistryFriendlyByteBuf
 import net.minecraft.network.codec.StreamCodec
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload
@@ -62,7 +63,7 @@ data class ScriptEffectPacket(
         fun handleClient(packet: ScriptEffectPacket, context: IPayloadContext) {
             if (packet.kind !in KIND_FLASH..KIND_BUBBLE) return
             if (packet.kind == KIND_BUBBLE && packet.text.isBlank()) return
-            context.enqueueWork { GlbNpcClientHooks.applyEffect?.invoke(packet) }
+            ServerPacketGuards.dispatchClient(context, ClientNetEvent.StageEffectReceived(packet))
         }
     }
 }

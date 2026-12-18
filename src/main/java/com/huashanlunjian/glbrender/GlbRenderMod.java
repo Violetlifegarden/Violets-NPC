@@ -2,6 +2,7 @@ package com.huashanlunjian.glbrender;
 
 import com.huashanlunjian.glbrender.client.GlbrenderClient;
 import com.huashanlunjian.glbrender.client.npc.GlbNpcClient;
+import com.huashanlunjian.glbrender.client.render.MinecraftGlbRenderHost;
 import com.mojang.logging.LogUtils;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
@@ -22,6 +23,7 @@ public class GlbRenderMod {
         // The runtime classes touch client-only GL types, so a dedicated server must not load them.
         if (FMLEnvironment.dist.isClient()) {
             BlazeRodRuntime.INSTANCE.register();
+            MinecraftGlbRenderHost.INSTANCE.init(modEventBus);
             GlbrenderClient.INSTANCE.init(modEventBus);
             GlbNpcClient.INSTANCE.register(modEventBus);
         }

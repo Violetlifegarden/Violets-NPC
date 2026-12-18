@@ -17,17 +17,20 @@ fun main(args: Array<String>) {
     require(args.size <= 1) { "Usage: SceneSelfTestKt [repository-root]" }
     val root = (args.firstOrNull()?.let { Paths.get(it) } ?: Paths.get("")).toAbsolutePath().normalize()
     runSceneArtifactSelfTests()
+    runPerformanceScriptTests(root)
     verifySceneEventRegistration(root)
     runChaseSceneRegressionTests(root)
     runDialogueSceneRegressionTests(root)
     runSoyoSceneRegressionTests(root)
     runSoyoSeatRegressionTests(root)
     runSoyoCafeRegressionTests(root)
+    runAiSummitSceneRegressionTests(root)
+    runAiBrawlSceneRegressionTests(root)
     println("sceneSelfTest PASS: artifact safety, scene contracts, cleanup, entry equivalence and negative controls")
 }
 
 private fun verifySceneEventRegistration(root: Path) {
-    for ((show, part) in listOf("chase_168" to "tackle", "dialogue_sample" to "all", "soyo_route" to "sf04_b03", "soyo_seat_sample" to "all", "soyo_cafe" to "all")) {
+    for ((show, part) in listOf("chase_168" to "tackle", "dialogue_sample" to "all", "soyo_route" to "sf04_b03", "soyo_seat_sample" to "all", "soyo_cafe" to "all", "ai_summit" to "all", "ai_brawl" to "all")) {
         val bundle = SceneArtifacts.build(root, show, part)
         val source = Files.readString(bundle.path, StandardCharsets.UTF_8)
         val ordinary = runSceneRegression(bundle, source)
@@ -398,4 +401,174 @@ private fun verifySceneProofFailures(bundle: SceneBundle) {
     } finally {
         Files.walk(directory).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) } }
     }
+}
+
+private fun runAiSummitSceneRegressionTests(root: Path) {
+    val bundle = SceneArtifacts.build(root, "ai_summit")
+    val source = Files.readString(bundle.path, StandardCharsets.UTF_8)
+    val full = runSceneRegression(bundle, source)
+    val expectedDurations = linkedMapOf("opening" to 110, "stroll" to 150, "showcase" to 160, "dialogue" to 130, "finale" to 110)
+    val totalTicks = expectedDurations.values.sum()
+    full.expect(full.semantic.single { it.data.sceneText("kind") == "finish" }.data.sceneInt("tick") == totalTicks,
+        "ai_summit total duration changed from $totalTicks")
+
+    // Verify all 12 built-in animations of Kemei/Xiaochai are exercised across the 5 acts
+    val playedClips = full.calls.filter { it.method == "playClip" }.mapNotNull { it.arguments.firstOrNull()?.toString() }.toSet()
+    val requiredClips = setOf(
+        "happy", "head_nod_yes", "idle", "look_around", "sad_idle", "shaking_head_no",
+        "sitting_idle", "talking", "thankful", "thinking", "walking", "waving",
+    )
+    check(requiredClips.all { it in playedClips }) {
+        "ai_summit missed built-in clips: missing=${requiredClips - playedClips}, played=$playedClips"
+    }
+
+    // Verify every single-part entry runs cleanly and matches its duration
+    for ((part, duration) in expectedDurations) {
+        val selected = SceneArtifacts.build(root, bundle.show, part)
+        val run = runSceneRegression(selected)
+        run.expect(run.semantic.single { it.data.sceneText("kind") == "finish" }.data.sceneInt("tick") == duration,
+            "ai_summit single-part $part duration mismatch", part = part)
+    }
+
+    // Verify lifecycle (restart, stop mid-show, actor death) and cast preflight
+    val showcase = SceneArtifacts.build(root, bundle.show, "showcase")
+    verifySceneLifecycle(showcase)
+    verifyCastPreflight(showcase)
+
+    // Verify 16-actor full-cast guest interaction (leads + 14 AI guests) and complete visual cleanup
+    val all16Names = listOf(
+        "克妹", "小柴",
+        "DeepSeek 4K", "大肥鱼", "ChatGPT成年", "Claude成年",
+        "DeepSeek V7", "Claude V3", "GPT V2", "Gemini V2",
+        "GLM V1", "Grok V1", "Qwen V1", "Kimi V1", "MiniMax V2", "豆包 V2",
+    )
+    val ensemble = runSceneRegression(bundle, source, names = all16Names)
+    val ds4kUuid = ensemble.actors.first { it.getDisplayName() == "DeepSeek 4K" }.getUuid()
+    val fishUuid = ensemble.actors.first { it.getDisplayName() == "大肥鱼" }.getUuid()
+    check(ensemble.calls.any { it.subject == ds4kUuid && it.method == "setGlow" && it.arguments.firstOrNull() == true }) {
+        "DeepSeek 4K guest was not spotlighted during showcase"
+    }
+    check(ensemble.calls.any { it.subject == fishUuid && it.method == "bubble" }) {
+        "Dafeiyu guest did not speak during showcase"
+    }
+    check(ensemble.calls.lastOrNull { it.subject == ds4kUuid && it.method == "setGlow" }?.arguments?.firstOrNull() == false) {
+        "DeepSeek 4K guest glow was not restored at finish"
+    }
+    check(ensemble.calls.lastOrNull { it.subject == fishUuid && it.method in setOf("playClip", "clearClip") }?.method == "clearClip") {
+        "Dafeiyu rigged guest clip was not cleared at finish"
+    }
+    println("ai_summit scene PASS: full=$totalTicks ticks, 12/12 clips covered, 5/5 entries, 16-actor guest ensemble & cleanup")
+}
+
+/**
+ * `ai_brawl` is the zero-damage group-brawl regulation: seven rigged fighters trade random attacks,
+ * roll for a defensive stance, and fall back to the `death` clip plus a self-recovery when they fail.
+ * These checks pin the three properties that make that claim true rather than merely plausible.
+ */
+private fun runAiBrawlSceneRegressionTests(root: Path) {
+    val bundle = SceneArtifacts.build(root, "ai_brawl")
+    val source = Files.readString(bundle.path, StandardCharsets.UTF_8)
+    val fighterNames = listOf(
+        "千早爱音", "丰川祥子", "长崎素世", "若叶睦", "DeepSeek V7", "DeepSeek 4K", "大肥鱼",
+    )
+    val brawl = runSceneRegression(bundle, source, names = fighterNames)
+    val expectedTicks = 90 + 660 + 130
+    brawl.expect(
+        brawl.semantic.single { it.data.sceneText("kind") == "finish" }.data.sceneInt("tick") == expectedTicks,
+        "ai_brawl total duration changed from $expectedTicks",
+    )
+
+    // 1. Pure roleplay: no real attack may ever be issued, so no fighter can lose health.
+    val attacks = brawl.calls.filter { it.method == "attack" }
+    check(attacks.isEmpty()) { "ai_brawl must never call attack() (zero damage), found ${attacks.size}" }
+
+    // 2. Only the shared 25-clip library vocabulary may be requested, and every fighter must take part.
+    val libraryClips = setOf(
+        "attack", "dance", "dash_leap", "death", "idle", "jump", "land", "leap", "run", "sleep", "swim",
+        "walk", "tackle_face_down", "tackled_on_back", "fight_stance", "jab", "cross", "hook", "uppercut",
+        "roundhouse", "spin_kick", "block", "dodge", "stagger", "knee",
+    )
+    val clipCalls = brawl.calls.filter { it.method == "playClip" }
+    val playedClips = clipCalls.mapNotNull { it.arguments.firstOrNull()?.toString() }.toSet()
+    check(playedClips.all { it in libraryClips }) {
+        "ai_brawl requested clips outside the shared 25-clip library: ${playedClips - libraryClips}"
+    }
+    val moveClips = setOf("jab", "cross", "hook", "uppercut", "roundhouse", "spin_kick", "knee", "attack")
+    check(playedClips.count { it in moveClips } >= 3) {
+        "ai_brawl only reached ${playedClips.intersect(moveClips)} attack clips; the random pool is not being sampled"
+    }
+    val actorUuids = brawl.actors.map { it.getUuid() }.toSet()
+    val playedOn = clipCalls.map { it.subject }.toSet()
+    check(actorUuids.all { it in playedOn }) {
+        "some of the seven fighters never received a clip: ${actorUuids - playedOn}"
+    }
+    // The shuffled rotation must give every one of the seven an actual attack turn, not just a stance pose.
+    val rounds = brawl.semantic.filter { it.data.sceneText("kind") == "round" }
+    val charges = brawl.semantic.filter { it.data.sceneText("kind") == "charge" }
+    val aborts = brawl.semantic.filter { it.data.sceneText("kind") == "charge_abort" }
+    val attackers = rounds.mapNotNull { it.data.sceneText("attacker") }.toSet()
+    check(attackers.size >= 5) {
+        "the random draw only ever picked ${attackers.size} distinct attackers: $attackers"
+    }
+    val defenders = rounds.mapNotNull { it.data.sceneText("defender") }.toSet()
+    check(defenders.size >= 3) { "attacks only ever landed on ${defenders.size} distinct targets: $defenders" }
+    check(charges.size == rounds.size + aborts.size) {
+        "every exchange must be preceded by a charge: charges=${charges.size} rounds=${rounds.size} aborts=${aborts.size}"
+    }
+
+    // 3b. "Must close in first": at the exact tick an attack lands, the pair has to be inside STRIKE_RANGE.
+    val strikeRange = 1.35
+    for (event in rounds) {
+        val attackerName = event.data.sceneText("attacker") ?: continue
+        val defenderName = event.data.sceneText("defender") ?: continue
+        val frame = brawl.frames.lastOrNull { it.tick <= event.tick } ?: continue
+        val a = frame.actors.first { it.name == attackerName }
+        val d = frame.actors.first { it.name == defenderName }
+        val dx = a.position[0] - d.position[0]
+        val dz = a.position[2] - d.position[2]
+        val distance = kotlin.math.sqrt(dx * dx + dz * dz)
+        brawl.expect(distance <= strikeRange + 0.02, "$attackerName struck $defenderName from $distance blocks (> $strikeRange)", event.tick)
+        val reported = event.data.sceneText("distance")?.toDoubleOrNull()
+        brawl.expect(reported != null && reported <= strikeRange + 0.02, "round reported distance $reported", event.tick)
+    }
+
+    // 3. Both random branches really fire: a defended exchange, and a knockdown that recovers.
+    check("block" in playedClips) { "ai_brawl never reached the defensive branch (no block was played)" }
+    val knocks = brawl.semantic.filter { it.data.sceneText("kind") == "knockdown" }
+    val revives = brawl.semantic.filter { it.data.sceneText("kind") == "revive" }
+    val recovered = brawl.semantic.filter { it.data.sceneText("kind") == "recovered" }
+    check(knocks.isNotEmpty()) { "ai_brawl produced no knockdown at all" }
+    check("death" in playedClips) { "ai_brawl knockdown did not use the death clip" }
+    check(revives.size == knocks.size && recovered.size == knocks.size) {
+        "ai_brawl down/up mismatch: knocked=${knocks.size} revived=${revives.size} recovered=${recovered.size}"
+    }
+
+    // 4. Every fighter is handed back clean: last clip instruction per actor is a clearClip.
+    for (actor in brawl.actors) {
+        val last = brawl.calls.lastOrNull { it.subject == actor.getUuid() && it.method in setOf("playClip", "clearClip") }
+        check(last?.method == "clearClip") {
+            "${actor.getDisplayName()} left a clip behind at finish: ${last?.method} ${last?.arguments}"
+        }
+    }
+
+    // 5. Stopping mid-brawl must also clean up the guest fighters, not just the two role actors.
+    val midStop = SceneHarness.create(bundle, source, fighterNames)
+    midStop.interact()
+    midStop.advance(90 + 200)
+    midStop.interact()
+    SceneHarness.validate(midStop, bundle.parts, finishReason = "stopped")
+    SceneHarness.assertQuiescent(midStop)
+    for (actor in midStop.actors) {
+        val last = midStop.calls.lastOrNull { it.subject == actor.getUuid() && it.method in setOf("playClip", "clearClip") }
+        check(last?.method == "clearClip") {
+            "${actor.getDisplayName()} kept its clip after a mid-brawl stop: ${last?.method} ${last?.arguments}"
+        }
+    }
+    check(midStop.calls.none { it.method == "attack" }) { "ai_brawl mid-stop run issued an attack()" }
+
+    println(
+        "ai_brawl scene PASS: $expectedTicks ticks, ${attackers.size}/7 distinct attackers, ${defenders.size} targets, " +
+            "${rounds.size} exchanges (${aborts.size} charges fell short), ${knocks.size} knockdown+recovery, " +
+            "every strike landed inside $strikeRange blocks, zero attack() calls, guest cleanup verified",
+    )
 }

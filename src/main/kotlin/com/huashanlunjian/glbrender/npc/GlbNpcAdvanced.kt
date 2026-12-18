@@ -1,5 +1,9 @@
 package com.huashanlunjian.glbrender.npc
 
+import com.huashanlunjian.glbrender.npc.rolejob.JobIds
+import com.huashanlunjian.glbrender.npc.rolejob.NpcJobRegistry
+import com.huashanlunjian.glbrender.npc.rolejob.NpcRoleRegistry
+import com.huashanlunjian.glbrender.npc.rolejob.RoleIds
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.nbt.ListTag
 import net.minecraft.nbt.Tag
@@ -79,6 +83,14 @@ class GlbNpcAdvanced(
     val dialogIds: MutableList<Int> = defaultDialogIds(),
     /** Name from the world linked-NPC list (empty = none). CNPC's link is a scripting hook; ours is data-only. */
     var linkedName: String = "",
+    /** Active pluggable role id registered in [NpcRoleRegistry] (`"none"` = no role). */
+    var roleId: String = RoleIds.NONE,
+    /** Role-owned static configuration bag persisted & synced inside `SetAdvancedPacket`. */
+    var roleConfig: CompoundTag = CompoundTag(),
+    /** Active pluggable job id registered in [NpcJobRegistry] (`"none"` = no job). */
+    var jobId: String = JobIds.NONE,
+    /** Job-owned static configuration bag persisted & synced inside `SetAdvancedPacket`. */
+    var jobConfig: CompoundTag = CompoundTag(),
 ) {
     fun copyAdvanced(): GlbNpcAdvanced = GlbNpcAdvanced(
         lines = MutableList(LINE_COUNT) { category ->
@@ -97,6 +109,10 @@ class GlbNpcAdvanced(
         defendFaction = defendFaction,
         dialogIds = dialogIds.toMutableList(),
         linkedName = linkedName,
+        roleId = roleId,
+        roleConfig = roleConfig.copy(),
+        jobId = jobId,
+        jobConfig = jobConfig.copy(),
     )
 
     fun line(category: Int, slot: Int): GlbNpcLine = lines[category][slot]
@@ -144,6 +160,10 @@ class GlbNpcAdvanced(
         tag.putBoolean(KEY_DEFEND_FACTION, defendFaction)
         tag.putIntArray(KEY_DIALOG_IDS, dialogIds.toIntArray())
         tag.putString(KEY_LINKED_NAME, linkedName)
+        tag.putString(KEY_ROLE_ID, roleId)
+        if (!roleConfig.isEmpty) tag.put(KEY_ROLE_CONFIG, roleConfig.copy())
+        tag.putString(KEY_JOB_ID, jobId)
+        if (!jobConfig.isEmpty) tag.put(KEY_JOB_CONFIG, jobConfig.copy())
     }
 
     /** Server-side clamp applied to every packet-carried copy (and every NBT load): lengths, ids, ranges. */
@@ -170,7 +190,58 @@ class GlbNpcAdvanced(
             copy.dialogIds[index] = copy.dialogIds[index].coerceAtLeast(0)
         }
         copy.linkedName = copy.linkedName.trim().take(MAX_LINKED_NAME)
+        val resolvedRole = NpcRoleRegistry.resolve(copy.roleId)
+        copy.roleId = resolvedRole.id
+        copy.roleConfig = if (resolvedRole.id == RoleIds.NONE) CompoundTag() else resolvedRole.sanitizeConfig(copy.roleConfig)
+        val resolvedJob = NpcJobRegistry.resolve(copy.jobId)
+        copy.jobId = resolvedJob.id
+        copy.jobConfig = if (resolvedJob.id == JobIds.NONE) CompoundTag() else resolvedJob.sanitizeConfig(copy.jobConfig)
         return copy
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is GlbNpcAdvanced) return false
+        return lines == other.lines &&
+            orderedLines == other.orderedLines &&
+            idleSound == other.idleSound &&
+            angrySound == other.angrySound &&
+            hurtSound == other.hurtSound &&
+            deathSound == other.deathSound &&
+            stepSound == other.stepSound &&
+            disablePitch == other.disablePitch &&
+            marks == other.marks &&
+            faction == other.faction &&
+            attackOtherFactions == other.attackOtherFactions &&
+            defendFaction == other.defendFaction &&
+            dialogIds == other.dialogIds &&
+            linkedName == other.linkedName &&
+            roleId == other.roleId &&
+            roleConfig == other.roleConfig &&
+            jobId == other.jobId &&
+            jobConfig == other.jobConfig
+    }
+
+    override fun hashCode(): Int {
+        var result = lines.hashCode()
+        result = 31 * result + orderedLines.hashCode()
+        result = 31 * result + idleSound.hashCode()
+        result = 31 * result + angrySound.hashCode()
+        result = 31 * result + hurtSound.hashCode()
+        result = 31 * result + deathSound.hashCode()
+        result = 31 * result + stepSound.hashCode()
+        result = 31 * result + disablePitch.hashCode()
+        result = 31 * result + marks.hashCode()
+        result = 31 * result + faction
+        result = 31 * result + attackOtherFactions.hashCode()
+        result = 31 * result + defendFaction.hashCode()
+        result = 31 * result + dialogIds.hashCode()
+        result = 31 * result + linkedName.hashCode()
+        result = 31 * result + roleId.hashCode()
+        result = 31 * result + roleConfig.hashCode()
+        result = 31 * result + jobId.hashCode()
+        result = 31 * result + jobConfig.hashCode()
+        return result
     }
 
     companion object {
@@ -249,6 +320,18 @@ class GlbNpcAdvanced(
                 advanced.dialogIds[index] = dialogIds[index]
             }
             advanced.linkedName = tag.getString(KEY_LINKED_NAME)
+            advanced.roleId = if (tag.contains(KEY_ROLE_ID)) tag.getString(KEY_ROLE_ID) else RoleIds.NONE
+            advanced.roleConfig = if (tag.contains(KEY_ROLE_CONFIG, Tag.TAG_COMPOUND.toInt())) {
+                tag.getCompound(KEY_ROLE_CONFIG).copy()
+            } else {
+                CompoundTag()
+            }
+            advanced.jobId = if (tag.contains(KEY_JOB_ID)) tag.getString(KEY_JOB_ID) else JobIds.NONE
+            advanced.jobConfig = if (tag.contains(KEY_JOB_CONFIG, Tag.TAG_COMPOUND.toInt())) {
+                tag.getCompound(KEY_JOB_CONFIG).copy()
+            } else {
+                CompoundTag()
+            }
             return advanced
         }
 
@@ -272,5 +355,9 @@ class GlbNpcAdvanced(
         private const val KEY_DEFEND_FACTION = "DefendFaction"
         private const val KEY_DIALOG_IDS = "DialogIds"
         private const val KEY_LINKED_NAME = "LinkedName"
+        private const val KEY_ROLE_ID = "RoleId"
+        private const val KEY_ROLE_CONFIG = "RoleConfig"
+        private const val KEY_JOB_ID = "JobId"
+        private const val KEY_JOB_CONFIG = "JobConfig"
     }
 }

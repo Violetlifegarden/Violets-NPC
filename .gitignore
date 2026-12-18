@@ -1,6 +1,7 @@
 # build outputs
 build/
 .gradle/
+.lwjgl/
 out/
 bin/
 

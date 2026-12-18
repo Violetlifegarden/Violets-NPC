@@ -11,3 +11,4 @@ plugins {
 }
 
 rootProject.name = 'anon-glbmod'
+include 'glb-core'

@@ -1,90 +1,67 @@
 package com.huashanlunjian.glbrender.client.npc.editor
 
+import com.huashanlunjian.glbrender.client.ui.kit.PanelScreen
+import com.huashanlunjian.glbrender.client.ui.kit.UiTheme
+import com.huashanlunjian.glbrender.npc.data.NpcScriptData
 import net.minecraft.client.gui.GuiGraphics
-import net.minecraft.client.gui.components.Button
-import net.minecraft.client.gui.screens.Screen
+import net.minecraft.client.gui.components.Tooltip
 import net.minecraft.network.chat.Component
 
-/**
- * CustomNPC `GuiNpcScript` analogue: the per-NPC script page. It edits a local copy of the NPC's script text and its
- * enable flag, and hands both back through [onCommit] when the screen closes (Done or Esc) — one SetScriptPacket, not
- * one per keystroke. The server evaluates the new source on the NPC's next event; a syntax error is latched and logged
- * once by [com.huashanlunjian.glbrender.npc.script.GlbScriptHost], same as the world scripts.
- *
- * World scripts in `config/glbrender/scripts/` keep running for every NPC; this page only controls the NPC's own
- * script, which runs in addition to them.
- */
+/** Edit one actor's assignments together. Only the live Python status is read from the entity every frame. */
 class GlbScriptSubScreen(
-    private var source: String,
-    private var enabled: Boolean,
-    private val onCommit: (String, Boolean) -> Unit,
-    private val returnTo: () -> Screen?,
-) : Screen(Component.literal("Script")) {
+    private var draft: NpcScriptData,
+    private val uuid: String,
+    private val controller: () -> String?,
+    private val onCommit: (NpcScriptData) -> Unit,
+    onNavigateBack: () -> Unit,
+) : PanelScreen("Script assignments", UiTheme.SUB_PANEL_W, UiTheme.SUB_PANEL_H, onNavigateBack) {
 
-    private var left = 0
-    private var top = 0
-    private val labels = ArrayList<Label>()
     private lateinit var field: GlbScriptField
 
-    private data class Label(val x: Int, val y: Int, val text: String, val color: Int = COLOR_LABEL)
+    override val doneButtonBottomMargin: Int = 24
 
-    override fun init() {
-        super.init()
-        left = (width - PANEL_W) / 2
-        top = (height - PANEL_H) / 2
-        labels.clear()
-        label(10, 24, "Enabled")
-        label(140, 24, "events: init tick interact damaged death timer", COLOR_DIM)
-        addRenderableWidget(
-            GlbToggleYesNo(left + 70, top + 20, 60, enabled) { value -> enabled = value },
-        )
-        field = GlbScriptField(font, left + 10, top + 44, PANEL_W - 20, 166, source)
-        addRenderableWidget(field)
+    private fun idField(x: Int, y: Int, width: Int, initial: String, help: String, update: (String) -> Unit) {
+        val box = form.textField(x, y, width, initial, NpcScriptData.MAX_ID_CHARS, assign = update)
+        box.setFilter(NpcScriptData::validId)
+        box.setResponder(update) // Keep even a focused field across a resize.
+        box.tooltip = Tooltip.create(Component.literal("$help IDs: letters, numbers, _ . - (case-sensitive)."))
+    }
+
+    override fun buildContent() {
+        if (::field.isInitialized) draft = draft.copy(source = field.value)
+        label(10, 26, "Name ID")
+        idField(58, 21, 116, draft.nameId, "Unique alias for this NPC. Blank: use UUID.") {
+            draft = draft.copy(nameId = it)
+        }
+        hint(182, 26, uuid)
+        label(10, 49, "World JS")
+        idField(58, 44, 116, draft.worldScriptId, "Exact file (e.g. guide.js) or package name. Blank: all world scripts.") {
+            draft = draft.copy(worldScriptId = it)
+        }
+        label(182, 49, "Python script ID")
+        idField(270, 44, 140, draft.pythonScriptId, "Required script_id for Python bind. Blank: unrestricted. Does not start Python.") {
+            draft = draft.copy(pythonScriptId = it)
+        }
+        label(10, 73, "Inline JS")
+        form.toggle(58, 67, 50, draft.enabled) { draft = draft.copy(enabled = it) }
+        field = form.widget(GlbScriptField(font, left + 10, top + 90, panelWidth - 20, 118, draft.source))
         setFocused(field)
-        addRenderableWidget(
-            Button.builder(Component.literal("Clear")) { field.setValue("") }
-                .bounds(left + PANEL_W - 128, top + PANEL_H - 24, 56, 20)
-                .build(),
-        )
-        addRenderableWidget(
-            Button.builder(Component.literal("Done")) { onClose() }
-                .bounds(left + PANEL_W - 66, top + PANEL_H - 24, 56, 20)
-                .build(),
-        )
-        label(10, PANEL_H - 19, "Saved on close · output: Advanced - Script Console", COLOR_DIM)
+        form.button(panelWidth - 134, panelHeight - 24, 62, "Clear JS") { field.setValue("") }
+        hint(10, panelHeight - 18, "Saved on close. Blank World JS = all scripts.")
     }
 
-    private fun label(x: Int, y: Int, text: String, color: Int = COLOR_LABEL) {
-        labels.add(Label(x, y, text, color))
+    override fun renderForeground(g: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
+        val active = controller()
+        val status = when (active) {
+            null -> "Python: disconnected"
+            "" -> "Python: connected (no script ID)"
+            else -> "Python connected: $active"
+        }
+        g.drawString(font, font.plainSubstrByWidth(status, panelWidth - 126), left + 116, top + 73,
+            if (active == null) UiTheme.COLOR_DIM else UiTheme.COLOR_HEADER, false)
     }
 
-    override fun render(g: GuiGraphics, mouseX: Int, mouseY: Int, partialTick: Float) {
-        renderBackground(g, mouseX, mouseY, partialTick)
-        val right = left + PANEL_W
-        val bottom = top + PANEL_H
-        g.fill(left, top, right, bottom, PANEL_BG)
-        g.fill(left, top, right, top + 1, PANEL_BORDER)
-        g.fill(left, bottom - 1, right, bottom, PANEL_BORDER)
-        g.fill(left, top, left + 1, bottom, PANEL_BORDER)
-        g.fill(right - 1, top, right, bottom, PANEL_BORDER)
-        g.drawCenteredString(font, title, left + PANEL_W / 2, top + 8, 0xFFFFFF)
-        labels.forEach { g.drawString(font, it.text, left + it.x, top + it.y, it.color, false) }
-        renderables.forEach { it.render(g, mouseX, mouseY, partialTick) }
-    }
-
-    override fun isPauseScreen(): Boolean = false
-
-    override fun onClose() {
-        onCommit(field.value, enabled)
-        minecraft?.setScreen(returnTo())
-    }
-
-    private companion object {
-        const val PANEL_W = 420
-        const val PANEL_H = 236
-        const val COLOR_LABEL = 0xE0E0E0
-        const val COLOR_DIM = 0x909090
-        val PANEL_BG = 0xF01E1E1E.toInt()
-        val PANEL_BORDER = 0xFF5A5A5A.toInt()
+    override fun onBeforeClose() {
+        onCommit(draft.copy(source = field.value))
     }
 }

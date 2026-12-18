@@ -1,0 +1,9 @@
+{
+  "title": "The Last Train",
+  "actors": ["Mira", "Sol"],
+  "parts": [
+    { "id": "platform", "ticks": 120 },
+    { "id": "signal", "ticks": 120, "entry": true },
+    { "id": "departure", "ticks": 100 }
+  ]
+}

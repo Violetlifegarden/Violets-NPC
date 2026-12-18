@@ -5,14 +5,15 @@ import org.joml.Matrix4fc
 import org.joml.Quaternionf
 import org.joml.Vector3f
 import org.lwjgl.opengl.GL11
-import org.lwjgl.opengl.GL30
 import top.fifthlight.blazerod.gl.Gl
-import top.fifthlight.blazerod.gl.GlbFrameContext
-import top.fifthlight.blazerod.gl.GlFramebuffers
-import top.fifthlight.blazerod.gl.GpuTexture
-import top.fifthlight.blazerod.gl.TextureFormat
+import com.huashanlunjian.glbrender.render.engine.DefaultGlbRenderEngine
+import com.huashanlunjian.glbrender.render.engine.GlbRenderEngine
+import com.huashanlunjian.glbrender.render.engine.ModelRenderRequest
+import com.huashanlunjian.glbrender.render.engine.OffscreenRenderSurface
+import com.huashanlunjian.glbrender.render.engine.SimpleFrameContext
 import top.fifthlight.blazerod.model.Model
 import top.fifthlight.blazerod.model.Node
+import top.fifthlight.blazerod.model.RgbaColor
 import top.fifthlight.blazerod.model.TransformId
 import top.fifthlight.blazerod.model.animation.Animation
 import top.fifthlight.blazerod.model.animation.AnimationState
@@ -20,12 +21,7 @@ import top.fifthlight.blazerod.model.loader.LoadContext
 import top.fifthlight.blazerod.model.loader.ModelFileLoader
 import top.fifthlight.blazerod.render.api.animation.AnimationItem
 import top.fifthlight.blazerod.render.api.animation.AnimationItemInstance
-import top.fifthlight.blazerod.render.common.runtime.uniform.UniformBuffer
 import top.fifthlight.blazerod.render.api.loader.ModelLoader
-import top.fifthlight.blazerod.render.api.render.GlbRenderTarget
-import top.fifthlight.blazerod.render.api.render.Renderer
-import top.fifthlight.blazerod.render.api.render.RendererTypeHolder
-import top.fifthlight.blazerod.render.api.render.drawScene
 import top.fifthlight.blazerod.render.api.resource.ModelInstance
 import top.fifthlight.blazerod.render.api.resource.RenderScene
 import com.huashanlunjian.glbrender.tools.TimedAnimationContext
@@ -70,7 +66,7 @@ class GlbEditorSession(
 
     private lateinit var picker: GlbPicker
 
-    val renderer: Renderer<*, *> = RendererTypeHolder.vertexShaderTransform.create()
+    val engine: GlbRenderEngine = DefaultGlbRenderEngine()
 
     val clipNames: List<String> get() = animations.mapIndexed { i, clip -> clip.name ?: "Clip ${i + 1}" }
     val modelName: String get() = modelPath.fileName.toString()
@@ -449,78 +445,57 @@ class GlbEditorSession(
  * Called on the GL thread only.
  */
 class EditorTarget(val size: Int, private val session: GlbEditorSession) {
-    private val device = Gl.device
-
-    private val color: GpuTexture = device.createTexture(
-        labelGetter = { "editor color" },
-        usage = GpuTexture.USAGE_RENDER_TARGET,
-        format = TextureFormat.RGBA8,
-        width = size,
-        height = size,
-        depth = 1,
-        levels = 1,
+    private val surface = OffscreenRenderSurface(
+        initialWidth = size,
+        initialHeight = size,
+        label = "editor",
+        withDepth = true,
+        linearFilter = false,
     )
-    private val depth: GpuTexture = device.createTexture(
-        labelGetter = { "editor depth" },
-        usage = GpuTexture.USAGE_RENDER_TARGET,
-        format = TextureFormat.DEPTH24,
-        width = size,
-        height = size,
-        depth = 1,
-        levels = 1,
-    )
-    private val colorView = device.createTextureView(color)
-    private val depthView = device.createTextureView(depth)
-    private val framebuffer = GlFramebuffers.framebufferFor(colorView, depthView)
 
     private val pixels = ByteBuffer.allocateDirect(size * size * 4).order(ByteOrder.nativeOrder())
     private val texels = IntArray(size * size)
-    private val frameContext = EditorFrameContext()
+    private val frameContext = SimpleFrameContext(
+        fogR = 0.10f,
+        fogG = 0.10f,
+        fogB = 0.15f,
+        fogStartValue = 1000f,
+        fogEndValue = 2000f,
+    )
 
     fun draw(projection: Matrix4f, view: Matrix4f, boneRegions: Boolean = false): BufferedImage {
-        frameContext.projection.set(projection)
-        frameContext.view.set(view)
+        frameContext.setCamera(projection, view)
+        session.engine.beginFrame(surface)
 
-        // Both the CPU data pool and the uniform ring buffers only rewind on an explicit per-frame call,
-        // and each draw appends a slice per primitive; skipping this doubles the storage every frame until
-        // the GL buffer limit throws. The game drives the same two calls from its frame hooks.
-        session.renderer.rotate()
-        UniformBuffer.clear()
-
-        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, framebuffer)
-        GL11.glViewport(0, 0, size, size)
-        GL11.glClearColor(0.10f, 0.10f, 0.15f, 1f)
-        GL11.glClearDepth(1.0)
-        GL11.glClear(GL11.GL_COLOR_BUFFER_BIT or GL11.GL_DEPTH_BUFFER_BIT)
-
-        val previousContext = Gl.frameContext
-        Gl.frameContext = frameContext
-        try {
-            session.renderer.drawScene(
-                session.instance,
-                GlbRenderTarget(colorView, depthView),
-                Matrix4f(),
-                FULL_BRIGHT,
+        surface.renderWithScope(
+            frameContext = frameContext,
+            clearColor = CLEAR_COLOR,
+        ) {
+            session.engine.drawImmediate(
+                request = ModelRenderRequest(
+                    instance = session.instance,
+                    modelMatrix = Matrix4f(),
+                    light = FULL_BRIGHT,
+                ),
+                surface = surface,
             )
             if (boneRegions) {
                 // Same geometry, second pass: the region shader only tests depth (LEQUAL) and does not
                 // write it, so it paints over the shaded model without hiding parts behind it.
-                session.renderer.drawScene(
-                    session.instance,
-                    GlbRenderTarget(colorView, depthView),
-                    Matrix4f(),
-                    FULL_BRIGHT,
-                    materialMode = MaterialMode.BONE_REGION,
+                session.engine.drawImmediate(
+                    request = ModelRenderRequest(
+                        instance = session.instance,
+                        modelMatrix = Matrix4f(),
+                        light = FULL_BRIGHT,
+                        materialMode = MaterialMode.BONE_REGION,
+                    ),
+                    surface = surface,
                 )
             }
-        } finally {
-            Gl.frameContext = previousContext
         }
         GL11.glFinish()
 
-        pixels.clear()
-        GL11.glReadPixels(0, 0, size, size, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, pixels)
-        pixels.rewind()
+        surface.readColorRgba(pixels)
         // glReadPixels starts bottom-left, image rows start top-left.
         for (y in 0 until size) {
             val sourceRow = (size - 1 - y) * size * 4
@@ -539,23 +514,8 @@ class EditorTarget(val size: Int, private val session: GlbEditorSession) {
         }
     }
 
-    private class EditorFrameContext : GlbFrameContext {
-        val projection = Matrix4f()
-        val view = Matrix4f()
-
-        override fun projectionMatrix(): Matrix4fc = projection
-        override fun modelViewMatrix(): Matrix4fc = view
-
-        override fun fogColor(dest: Vector3f) {
-            dest.set(0.10f, 0.10f, 0.15f)
-        }
-
-        override fun fogShape(): Float = 0f
-        override fun fogStart(): Float = 1000f
-        override fun fogEnd(): Float = 2000f
-    }
-
     private companion object {
         const val FULL_BRIGHT = 15728880
+        val CLEAR_COLOR = RgbaColor(0.10f, 0.10f, 0.15f, 1f)
     }
 }

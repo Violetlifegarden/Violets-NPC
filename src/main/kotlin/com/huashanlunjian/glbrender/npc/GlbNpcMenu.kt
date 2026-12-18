@@ -1,7 +1,7 @@
 package com.huashanlunjian.glbrender.npc
 
 import com.huashanlunjian.glbrender.GlbRenderContent
-import com.huashanlunjian.glbrender.npc.net.GlbNpcEditing
+import com.huashanlunjian.glbrender.net.transport.NpcEditSessions
 import com.mojang.datafixers.util.Pair
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.world.Container
@@ -98,8 +98,15 @@ class GlbNpcMenu(windowId: Int, val npc: GlbNpc?, playerInventory: Inventory) :
 
     override fun removed(player: Player) {
         super.removed(player)
-        // End the editing session server-side so the Step5-3 packets stop authorizing this player for this NPC.
-        if (!player.level().isClientSide) GlbNpcEditing.close(player)
+        // End the editing session server-side so edit packets stop authorizing this player for this NPC.
+        if (!player.level().isClientSide) {
+            val target = npc
+            if (target != null) {
+                NpcEditSessions.closeIfMatching(player, target)
+            } else {
+                NpcEditSessions.close(player)
+            }
+        }
     }
 
     /**

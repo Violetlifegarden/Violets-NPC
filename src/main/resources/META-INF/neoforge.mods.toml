@@ -4,14 +4,12 @@ license = "LGPL-3.0-or-later"
 
 [[mods]]
 modId = "glbrender"
-version = "0.1.0"
-displayName = "GLB Render"
+version = "${mod_version}"
+displayName = "${mod_name}"
+logoFile = "violets-npc.png"
 authors = "华山抡舰"
 credits = "Derived from BlazeRod / ArmorStand by the TouchController organization"
-description = '''
-GlTF/GLB model rendering library for Minecraft 1.21.1, ported from BlazeRod.
-Provides model loading (GLB/glTF) and a render scene API for replacing the player model.
-'''
+description = '''${mod_description}'''
 
 [[dependencies.glbrender]]
 modId = "neoforge"

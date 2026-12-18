@@ -1,5 +1,7 @@
 package com.huashanlunjian.glbrender.tools
 
+import com.huashanlunjian.glbrender.npc.script.PerformanceScript
+import com.huashanlunjian.glbrender.npc.script.PerformanceScripts
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -36,6 +38,7 @@ data class SceneBundle(
     val sha256: String,
     val version: String,
     val repository: Path,
+    val performance: PerformanceScript? = null,
 )
 
 @Serializable
@@ -71,27 +74,20 @@ object SceneArtifacts {
         directory(repository)
         val examples = repository.resolve("examples")
         val manifest = Json.decodeFromString<SceneManifest>(text(examples.resolve("scenes.json")))
+        val folder = examples.resolve("performances").resolve(show)
+        if (PerformanceScripts.isPackage(folder)) {
+            require(show !in manifest.shows) { "Ambiguous show registered as both a script and a performance: $show" }
+            directory(folder)
+            val performance = PerformanceScripts.read(folder, part, rehearsal, castMode)
+            val spec = SceneSpec("examples/performances/$show/${PerformanceScripts.MANIFEST}",
+                performance.parts, performance.entries, performance.actors)
+            return writeBundle(repository, show, performance.selected, rehearsal, castMode, spec,
+                performance.version, performance.program.asScript().toByteArray(UTF_8), performance)
+        }
         val definition = requireNotNull(manifest.shows[show]) { "Unregistered show: $show" }
-        require(definition.parts.isNotEmpty() && definition.parts.all(id::matches) &&
-            definition.parts.distinct().size == definition.parts.size) { "Invalid parts for $show" }
-        require(definition.entries.distinct().size == definition.entries.size &&
-            definition.entries.all { it in definition.parts }) { "Invalid entries for $show" }
+        val parts = PerformanceScripts.selectParts(show, definition.parts, definition.entries, part)
         require(definition.actors.size == 2 && definition.actors.none(String::isBlank) &&
             definition.actors.distinct().size == definition.actors.size) { "A scene requires two distinct actors: $show" }
-        val selection = part?.trim().orEmpty()
-        val parts = if (selection.isEmpty() || selection == "all") definition.parts else {
-            val selected = selection.split(',').map(String::trim)
-            require(selected.none(String::isEmpty)) { "Empty part in $show: $part" }
-            require(selected.distinct().size == selected.size) { "Duplicate part in $show: $part" }
-            val indices = selected.map {
-                definition.parts.indexOf(it).also { index -> require(index >= 0) { "Unregistered part in $show: $it" } }
-            }
-            require(indices.zipWithNext().all { (a, b) -> b == a + 1 }) {
-                "Parts must be consecutive and in manifest order for $show: $part"
-            }
-            require(selected.first() in definition.entries) { "Unsupported entry for $show: ${selected.first()}" }
-            selected
-        }
         val source = definition.source
         require(source.startsWith("examples/") && '\\' !in source &&
             source.split('/').none { it.isEmpty() || it == "." || it == ".." }) {
@@ -110,21 +106,25 @@ object SceneArtifacts {
             put("rehearsal", rehearsal)
             put("castMode", castMode)
         }
-        val fingerprint = MessageDigest.getInstance("SHA-256")
-        for (input in listOf(common, script, config.toString(), Json.encodeToString(definition))) {
-            val bytes = input.toByteArray(UTF_8)
-            fingerprint.update(ByteBuffer.allocate(4).putInt(bytes.size).array())
-            fingerprint.update(bytes)
-        }
-        val version = hex(fingerprint.digest())
+        val version = PerformanceScripts.fingerprint(listOf(common, script, config.toString(), Json.encodeToString(definition)))
         val entry = JsonObject(config + ("version" to JsonPrimitive(version)))
         val bytes = (common + "var SCENE_ENTRY = $entry;\n" + script +
             "Scene.install(sceneShow, SCENE_ENTRY);\n").toByteArray(UTF_8)
+        return writeBundle(repository, show, parts, rehearsal, castMode, definition, version, bytes)
+    }
+
+    private fun writeBundle(
+        repository: Path, show: String, parts: List<String>, rehearsal: Boolean, castMode: String,
+        definition: SceneSpec, version: String, bytes: ByteArray, performance: PerformanceScript? = null,
+    ): SceneBundle {
         val mode = if (rehearsal) "rehearsal" else "performance"
-        val output = repository.resolve("build/scenes/$show/${parts.joinToString("+")}--$mode--$castMode/scene.js")
+        val selection = parts.joinToString("+").let {
+            if (performance == null || it.length <= 100) it else "parts-${sha256(it.toByteArray()).take(16)}"
+        }
+        val output = repository.resolve("build/scenes/$show/$selection--$mode--$castMode/scene.js")
         directory(output.parent, create = true)
         if (optionalBytes(output)?.contentEquals(bytes) != true) atomicWrite(output, bytes)
-        return SceneBundle(show, parts.toList(), definition, output, sha256(bytes), version, repository)
+        return SceneBundle(show, parts.toList(), definition, output, sha256(bytes), version, repository, performance)
     }
 
     fun deploy(bundle: SceneBundle, target: Path, proof: Path): Path {
@@ -247,7 +247,8 @@ object SceneArtifacts {
         val entries = Files.newDirectoryStream(target).use { stream -> stream.filter { it !in ignored }.toList() }
         require(entries.none(Files::isSymbolicLink)) { "Symbolic link in scene directory: $target" }
         val conflicts = entries.filter {
-            it.fileName.toString().lowercase(Locale.ROOT).endsWith(".js") && it.fileName.toString() != activeName
+            PerformanceScripts.isPackage(it) ||
+                (it.fileName.toString().lowercase(Locale.ROOT).endsWith(".js") && it.fileName.toString() != activeName)
         }
         require(conflicts.isEmpty()) { "Other enabled scene scripts: ${conflicts.joinToString()}" }
         val active = optionalBytes(target.resolve(activeName))

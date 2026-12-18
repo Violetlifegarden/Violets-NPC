@@ -1,0 +1,10 @@
+{
+  "title": "翻倍还是回家",
+  "actors": ["阿岚", "小满"],
+  "parts": [
+    { "id": "hook", "ticks": 240 },
+    { "id": "memory", "ticks": 420 },
+    { "id": "choice", "ticks": 480, "entry": true },
+    { "id": "reveal", "ticks": 360 }
+  ]
+}

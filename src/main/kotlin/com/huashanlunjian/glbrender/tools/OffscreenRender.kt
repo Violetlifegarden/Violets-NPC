@@ -24,17 +24,25 @@ import org.lwjgl.glfw.GLFW
 import org.lwjgl.glfw.GLFWErrorCallback
 import org.lwjgl.opengl.GL
 import org.lwjgl.opengl.GL11
-import org.lwjgl.opengl.GL30
 import org.lwjgl.opengl.GL43
 import org.lwjgl.system.MemoryUtil
 import top.fifthlight.blazerod.gl.Gl
-import top.fifthlight.blazerod.gl.GlFramebuffers
 import com.huashanlunjian.glbrender.render.RenderSystemFrameContext
-import com.huashanlunjian.glbrender.client.FirstPersonArm
+import com.huashanlunjian.glbrender.render.asset.DefaultModelAsset
+import com.huashanlunjian.glbrender.render.asset.DefaultRigSkeleton
+import com.huashanlunjian.glbrender.render.asset.FileModelSource
+import com.huashanlunjian.glbrender.render.asset.ModelClipSet
+import com.huashanlunjian.glbrender.render.asset.ModelDescriptor
+import com.huashanlunjian.glbrender.render.engine.DefaultGlbRenderEngine
+import com.huashanlunjian.glbrender.render.engine.ModelRenderRequest
+import com.huashanlunjian.glbrender.render.engine.OffscreenRenderSurface
+import com.huashanlunjian.glbrender.render.pose.ArmMaskPoseLayer
+import com.huashanlunjian.glbrender.render.pose.FirstPersonArmConfig
+import com.huashanlunjian.glbrender.render.pose.FirstPersonArmPlacement
+import com.huashanlunjian.glbrender.render.pose.HandSide
 import com.huashanlunjian.glbrender.tools.editor.GlbPicker
-import top.fifthlight.blazerod.gl.GpuTexture
-import top.fifthlight.blazerod.gl.TextureFormat
 import top.fifthlight.blazerod.model.HumanoidTag
+import top.fifthlight.blazerod.model.RgbaColor
 import top.fifthlight.blazerod.model.Scene
 import top.fifthlight.blazerod.model.loader.LoadContext
 import top.fifthlight.blazerod.model.loader.ModelFileLoader
@@ -42,9 +50,6 @@ import top.fifthlight.blazerod.model.animation.Animation
 import top.fifthlight.blazerod.render.api.animation.AnimationItem
 import top.fifthlight.blazerod.render.api.animation.AnimationItemInstance
 import top.fifthlight.blazerod.render.api.loader.ModelLoader
-import top.fifthlight.blazerod.render.api.render.RendererTypeHolder
-import top.fifthlight.blazerod.render.api.render.GlbRenderTarget
-import top.fifthlight.blazerod.render.api.render.drawScene
 import top.fifthlight.blazerod.render.api.resource.MaterialMode
 import top.fifthlight.blazerod.render.api.resource.ModelInstance
 import top.fifthlight.blazerod.render.api.resource.RenderScene
@@ -333,37 +338,14 @@ private suspend fun render(
         )
     }
 
-    val device = Gl.device
-    val color = device.createTexture(
-        labelGetter = { "offscreen color" },
-        usage = GpuTexture.USAGE_RENDER_TARGET,
-        format = TextureFormat.RGBA8,
-        width = size,
-        height = size,
-        depth = 1,
-        levels = 1,
+    val surface = OffscreenRenderSurface(
+        initialWidth = size,
+        initialHeight = size,
+        label = "offscreen",
+        withDepth = true,
+        linearFilter = false,
     )
-    val depth = device.createTexture(
-        labelGetter = { "offscreen depth" },
-        usage = GpuTexture.USAGE_RENDER_TARGET,
-        format = TextureFormat.DEPTH24,
-        width = size,
-        height = size,
-        depth = 1,
-        levels = 1,
-    )
-
-    val colorView = device.createTextureView(color)
-    val depthView = device.createTextureView(depth)
-    // The renderer opens a pass per primitive against these views, and a pass that asks for no clear
-    // expects the target to be cleared already, so the framebuffer is prepared here.
-    val framebuffer = GlFramebuffers.framebufferFor(colorView, depthView)
-    GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, framebuffer)
-    GL11.glViewport(0, 0, size, size)
-    GL11.glClearColor(0.1f, 0.1f, 0.15f, 1f)
-    GL11.glClearDepth(1.0)
-    GL11.glClear(GL11.GL_COLOR_BUFFER_BIT or GL11.GL_DEPTH_BUFFER_BIT)
-    GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0)
+    surface.clear(RgbaColor(0.1f, 0.1f, 0.15f, 1f))
 
     // First-person hand probe: hide everything but one arm and place it exactly as the game's hand slot does.
     // The game cancels the camera rotation for the hand pass, so the modelview is identity here and the
@@ -371,10 +353,21 @@ private suspend fun render(
     val fpMatrix = Matrix4f()
     var firstPerson = false
     if (armMask != null) {
-        val left = armMask == "left"
-        if (FirstPersonArm.mask(instance, scene, left)) {
-            instance.updateRenderData(0f)
-            firstPerson = FirstPersonArm.placement(instance, scene, left, fpMatrix)
+        val hand = if (armMask == "left") HandSide.LEFT else HandSide.RIGHT
+        val fpAsset = DefaultModelAsset(
+            descriptor = ModelDescriptor("offscreen", FileModelSource(modelPath)),
+            generation = 1L,
+            scene = scene,
+            skeleton = DefaultRigSkeleton.fromScene(scene),
+            clips = ModelClipSet.EMPTY,
+        )
+        try {
+            if (ArmMaskPoseLayer.applyOnce(fpAsset, instance, hand)) {
+                instance.updateRenderData(0f)
+                firstPerson = FirstPersonArmPlacement.compute(fpAsset, instance, hand, FirstPersonArmConfig(), fpMatrix)
+            }
+        } finally {
+            fpAsset.close()
         }
         println("fp hand     = mask=$armMask resolved=$firstPerson")
     }
@@ -419,36 +412,39 @@ private suspend fun render(
         println("pick bone   = %-18s (%3d,%3d) -> %s".format(name, px.toInt(), py.toInt(), picked))
     }
 
-    val renderer = RendererTypeHolder.vertexShaderTransform.create()
+    val engine = DefaultGlbRenderEngine()
+    engine.beginFrame(surface)
     if (materialMode == MaterialMode.BONE_REGION) {
         // The editor always layers bone regions over the shaded model, so draw both passes here too;
         // a bone-only render would come out as washed colours on the background. The first task release
         // would drop the instance to zero and close it, so hold a reference across both draws.
         instance.increaseReferenceCount()
-        renderer.drawScene(
-            instance,
-            GlbRenderTarget(colorView, depthView),
-            modelMatrix,
-            FULL_BRIGHT,
+        engine.drawImmediate(
+            ModelRenderRequest(
+                instance = instance,
+                modelMatrix = modelMatrix,
+                light = FULL_BRIGHT,
+            ),
+            surface = surface,
         )
     }
-    renderer.drawScene(
-        instance,
-        GlbRenderTarget(colorView, depthView),
-        modelMatrix,
-        FULL_BRIGHT,
-        materialMode = materialMode,
+    engine.drawImmediate(
+        ModelRenderRequest(
+            instance = instance,
+            modelMatrix = modelMatrix,
+            light = FULL_BRIGHT,
+            materialMode = materialMode,
+        ),
+        surface = surface,
     )
     GL11.glFinish()
 
     val pixels = ByteBuffer.allocateDirect(size * size * 4).order(ByteOrder.nativeOrder())
     val depths = ByteBuffer.allocateDirect(size * size * 4).order(ByteOrder.nativeOrder())
-    GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, framebuffer)
-    GL11.glReadPixels(0, 0, size, size, GL11.GL_DEPTH_COMPONENT, GL11.GL_FLOAT, depths)
-    GL11.glReadPixels(0, 0, size, size, GL11.GL_RGBA, GL11.GL_UNSIGNED_BYTE, pixels)
-    Gl.checkError("read pixels")
-    pixels.rewind()
-    depths.rewind()
+    surface.readDepthFloat(depths)
+    surface.readColorRgba(pixels)
+    engine.close()
+    surface.close()
 
     // Picking alignment: the CPU ray hit must land on the surface the GPU actually drew. Compares the
     // CPU hit depth with the depth buffer at a grid of pixels.
@@ -761,7 +757,7 @@ private fun auditClip(
         val item = ClipRetarget.bind(scene, animation, sourceScene ?: error("SOURCE_SCENE_MISSING"))
         report.addProperty("sourceChannels", animation.channels.size)
         report.addProperty("resolvedChannels", item.channels.size)
-        report.addProperty("retargetIsNull", item.retarget == null)
+        report.addProperty("retargetIsNull", !item.isRetargeted)
         var transformChannels = 0
         var targetTransformChannels = 0
         val channels = JsonArray()
@@ -791,7 +787,7 @@ private fun auditClip(
                 add("targetNodeIndices", JsonArray().apply { bound.forEach { it.targetNodeIndex?.let { add(it) } } })
             })
             if (bound.isEmpty()) errors.add("UNBOUND_SOURCE_CHANNEL: $index (${channel.type})")
-            if (transform != null && !belongsToTarget && item.retarget == null) {
+            if (transform != null && !belongsToTarget && !item.isRetargeted) {
                 errors.add("DIRECT_SOURCE_NODE_NOT_IN_TARGET: $index (${nodeId ?: "missing NodeId"})")
             }
         }
@@ -800,7 +796,7 @@ private fun auditClip(
         report.addProperty("sourceTransformChannels", transformChannels)
         report.addProperty("targetOwnedTransformChannels", targetTransformChannels)
         report.addProperty("allSourceTransformNodesBelongToTarget", allTransformNodesBelongToTarget)
-        report.addProperty("directPlayback", item.retarget == null && allTransformNodesBelongToTarget)
+        report.addProperty("directPlayback", !item.isRetargeted && allTransformNodesBelongToTarget)
         if (mixedSourceNodes) errors.add("MIXED_SOURCE_NODE_IDS: $targetTransformChannels/$transformChannels transform channels belong to target")
         report.add("channels", channels)
         report.add("targetChannels", JsonArray().apply {

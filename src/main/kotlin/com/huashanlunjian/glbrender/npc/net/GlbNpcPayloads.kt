@@ -1,12 +1,18 @@
 package com.huashanlunjian.glbrender.npc.net
 
+import com.huashanlunjian.glbrender.net.transport.GlbPayloadRegistry
+import com.huashanlunjian.glbrender.net.transport.PayloadRegistry
+import com.huashanlunjian.glbrender.net.transport.ServerPacketGuards
 import com.huashanlunjian.glbrender.npc.GlbModels
 import com.huashanlunjian.glbrender.npc.GlbNpc
 import com.huashanlunjian.glbrender.npc.GlbNpcAdvanced
 import com.huashanlunjian.glbrender.npc.GlbNpcAi
-import com.huashanlunjian.glbrender.npc.GlbNpcConfig
 import com.huashanlunjian.glbrender.npc.GlbNpcStats
+import com.huashanlunjian.glbrender.npc.data.NpcClipData
+import com.huashanlunjian.glbrender.npc.data.NpcLootProfile
+import com.huashanlunjian.glbrender.npc.data.NpcScriptData
 import com.huashanlunjian.glbrender.npc.script.GlbNpcScripts
+import com.huashanlunjian.glbrender.stage.service.StageWorld
 import com.mojang.logging.LogUtils
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.network.RegistryFriendlyByteBuf
@@ -15,23 +21,14 @@ import net.minecraft.network.codec.ByteBufCodecs
 import net.minecraft.network.codec.StreamCodec
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload
 import net.minecraft.resources.ResourceLocation
-import net.minecraft.server.level.ServerPlayer
-import net.neoforged.bus.api.EventPriority
 import net.neoforged.bus.api.IEventBus
-import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent
 import net.neoforged.neoforge.network.handling.IPayloadContext
-import java.util.function.Consumer
 
 /**
  * Client->server edit packets for the NPC editor. They deliberately carry only an entity id plus the new values; the
- * server re-resolves the entity, checks the [GlbNpcEditing] session authorization, revalidates the values, and applies
- * them to [GlbNpc.config]. Because config fields are backed by `SynchedEntityData`, applying them server-side
- * auto-replicates to every tracking client (including the editor's own), so there is no S2C packet — the client just
- * watches the synced values bounce back. This is TouhouLittleMaid's model (send C2S, let SynchedEntityData echo) with
- * CustomNPC's session-based authorization.
- *
- * Common (both dists): the payloads and codecs are plain `net.minecraft` types, and handlers only act on the server
- * flow (`playToServer`), so a dedicated server can register and receive them too.
+ * server re-resolves the entity, verifies the editing session via [ServerPacketGuards.withEditSession], revalidates
+ * values through each N0 domain model, and applies them to [GlbNpc.data]. Because config fields are backed by
+ * `SynchedEntityData`, applying them server-side auto-replicates to every tracking client.
  */
 
 /** Sets which registered GLB model an NPC renders as. Empty [modelId] means "use the registry default". */
@@ -49,19 +46,13 @@ data class SetModelPacket(val entityId: Int, val modelId: String) : CustomPacket
         )
 
         fun handle(packet: SetModelPacket, context: IPayloadContext) {
-            context.enqueueWork {
-                val player = context.player() as? ServerPlayer ?: return@enqueueWork
-                val npc = player.level().getEntity(packet.entityId) as? GlbNpc ?: return@enqueueWork
-                if (!GlbNpcEditing.canEdit(player, npc)) {
-                    LOGGER.warn("glbrender: rejected set_model for {} from {} (no editing session)", packet.entityId, player.name)
-                    return@enqueueWork
-                }
+            ServerPacketGuards.withEditSession(context, packet.entityId, "set_model") { _, npc ->
                 // Never accept an unknown model id: it would leave the client renderer with no scene to draw.
                 if (packet.modelId.isNotEmpty() && GlbModels.descriptor(packet.modelId) == null) {
                     LOGGER.warn("glbrender: rejected set_model unknown id {}", packet.modelId)
-                    return@enqueueWork
+                    return@withEditSession
                 }
-                npc.config.modelId = packet.modelId
+                npc.data.updateAppearance { it.copy(modelId = packet.modelId) }
             }
         }
     }
@@ -145,55 +136,42 @@ data class SetConfigPacket(
         )
 
         fun handle(packet: SetConfigPacket, context: IPayloadContext) {
-            context.enqueueWork {
-                val player = context.player() as? ServerPlayer ?: return@enqueueWork
-                val npc = player.level().getEntity(packet.entityId) as? GlbNpc ?: return@enqueueWork
-                if (!GlbNpcEditing.canEdit(player, npc)) {
-                    LOGGER.warn("glbrender: rejected set_config for {} from {} (no editing session)", packet.entityId, player.name)
-                    return@enqueueWork
+            ServerPacketGuards.withEditSession(context, packet.entityId, "set_config") { _, npc ->
+                // Each domain's coerced() is the single source of truth for clamping; NpcDataStore short-circuits
+                // unchanged domains and auto-syncs attributes/navigation on the server.
+                npc.data.updateAppearance {
+                    it.copy(
+                        scale = packet.scale,
+                        yawOffset = packet.yawOffset,
+                        groundOffsetY = packet.groundOffsetY,
+                        glowing = packet.glowing,
+                        tint = packet.tint,
+                        materialMode = packet.materialMode,
+                    )
                 }
-                val config = npc.config
-                // Clamp scale to the same sane range the descriptor loader uses, so a bad client can't blow up the model.
-                config.scale = if (packet.scale.isNaN()) Float.NaN
-                else packet.scale.coerceIn(GlbNpcConfig.SCALE_MIN, GlbNpcConfig.SCALE_MAX)
-                config.yawOffset = packet.yawOffset
-                config.groundOffsetY = packet.groundOffsetY
-                config.wander = packet.wander
-                config.followOwner = packet.followOwner
-                config.sit = packet.sit
-                config.lookPlayer = packet.lookPlayer
-                // Clamp to the known profession set so a bad client can't select an unwired profession index.
-                config.profession = packet.profession.coerceIn(
-                    GlbNpcConfig.PROFESSION_NONE,
-                    GlbNpcConfig.PROFESSION_GUARD,
-                )
-                // Clamp to the known response set so a bad client can't select an unwired behavior index.
-                config.onAttack = packet.onAttack.coerceIn(
-                    GlbNpcConfig.RESPONSE_RETALIATE,
-                    GlbNpcConfig.RESPONSE_NOTHING,
-                )
-                // Name lives on vanilla Entity.customName (already synched + persisted), not in config. Empty clears it.
+                npc.data.updateAi {
+                    it.copy(
+                        wander = packet.wander,
+                        followOwner = packet.followOwner,
+                        sit = packet.sit,
+                        lookPlayer = packet.lookPlayer,
+                        profession = packet.profession,
+                        onAttack = packet.onAttack,
+                    )
+                }
+                // Name lives on vanilla Entity.customName (already synched + persisted), not in NpcDataStore.
                 val name = packet.name.trim()
                 npc.setCustomName(if (name.isEmpty()) null else Component.literal(name))
                 npc.setCustomNameVisible(true)
-                // Health: store the synced mirror, then push it onto the real (server-only) attribute.
-                config.maxHealth = if (packet.maxHealth.isNaN()) Float.NaN
-                else packet.maxHealth.coerceIn(MIN_HEALTH, MAX_HEALTH)
-                npc.applyMaxHealth()
-                config.glowing = packet.glowing
-                config.tint = packet.tint
-                config.dialogs = packet.dialogs
-                config.clip = packet.clip.trim()
-                // The editor's clip picker is a looping preview; a "once" left behind by a script/scene must not leak
-                // into it (scripts set the mode themselves right after writing the clip).
-                config.clipMode = GlbNpcConfig.CLIP_LOOP
-                // Clamp to the known shading modes so a bad client can't select an unwired index.
-                config.materialMode = packet.materialMode.coerceIn(
-                    GlbNpcConfig.MATERIAL_PBR,
-                    GlbNpcConfig.MATERIAL_UNLIT,
-                )
-                // Setter canonicalizes: pads to one entry per loot slot and clamps each percentage to 0..100.
-                config.dropChances = packet.dropChances
+                npc.data.updateCombat {
+                    it.copy(
+                        maxHealth = packet.maxHealth,
+                        loot = NpcLootProfile.fromLegacyString(packet.dropChances),
+                    )
+                }
+                npc.data.updateSocial { it.copy(dialogsRaw = packet.dialogs) }
+                // The editor's clip picker is a looping preview; a "once" left behind by a script/scene must not leak.
+                npc.data.updateClip { it.copy(clip = packet.clip.trim(), clipMode = NpcClipData.CLIP_LOOP) }
             }
         }
 
@@ -201,8 +179,6 @@ data class SetConfigPacket(
         private const val MAX_DIALOG = 1024
         private const val MAX_CLIP = 128
         private const val MAX_DROP_CHANCES = 128
-        private const val MIN_HEALTH = 1.0f
-        private const val MAX_HEALTH = 512.0f
     }
 }
 
@@ -229,15 +205,8 @@ data class SetStatsPacket(val entityId: Int, val stats: GlbNpcStats) : CustomPac
         )
 
         fun handle(packet: SetStatsPacket, context: IPayloadContext) {
-            context.enqueueWork {
-                val player = context.player() as? ServerPlayer ?: return@enqueueWork
-                val npc = player.level().getEntity(packet.entityId) as? GlbNpc ?: return@enqueueWork
-                if (!GlbNpcEditing.canEdit(player, npc)) {
-                    LOGGER.warn("glbrender: rejected set_stats for {} from {} (no editing session)", packet.entityId, player.name)
-                    return@enqueueWork
-                }
-                npc.config.stats = packet.stats.coerced()
-                npc.applyStats()
+            ServerPacketGuards.withEditSession(context, packet.entityId, "set_stats") { _, npc ->
+                npc.data.updateCombat { it.copy(stats = packet.stats) }
             }
         }
     }
@@ -265,15 +234,8 @@ data class SetAiPacket(val entityId: Int, val ai: GlbNpcAi) : CustomPacketPayloa
         )
 
         fun handle(packet: SetAiPacket, context: IPayloadContext) {
-            context.enqueueWork {
-                val player = context.player() as? ServerPlayer ?: return@enqueueWork
-                val npc = player.level().getEntity(packet.entityId) as? GlbNpc ?: return@enqueueWork
-                if (!GlbNpcEditing.canEdit(player, npc)) {
-                    LOGGER.warn("glbrender: rejected set_ai for {} from {} (no editing session)", packet.entityId, player.name)
-                    return@enqueueWork
-                }
-                npc.config.ai = packet.ai.coerced()
-                npc.applyAi()
+            ServerPacketGuards.withEditSession(context, packet.entityId, "set_ai") { _, npc ->
+                npc.data.updateAi { it.copy(ai = packet.ai) }
             }
         }
     }
@@ -302,26 +264,18 @@ data class SetAdvancedPacket(val entityId: Int, val advanced: GlbNpcAdvanced) : 
         )
 
         fun handle(packet: SetAdvancedPacket, context: IPayloadContext) {
-            context.enqueueWork {
-                val player = context.player() as? ServerPlayer ?: return@enqueueWork
-                val npc = player.level().getEntity(packet.entityId) as? GlbNpc ?: return@enqueueWork
-                if (!GlbNpcEditing.canEdit(player, npc)) {
-                    LOGGER.warn("glbrender: rejected set_advanced for {} from {} (no editing session)", packet.entityId, player.name)
-                    return@enqueueWork
-                }
-                npc.config.advanced = packet.advanced.coerced()
+            ServerPacketGuards.withEditSession(context, packet.entityId, "set_advanced") { _, npc ->
+                npc.data.updateSocial { it.copy(advanced = packet.advanced) }
             }
         }
     }
 }
 
 /**
- * Replaces an NPC's own script ([GlbNpcConfig.scriptSource] + [GlbNpcConfig.scriptEnabled]). The server stores it and
- * asks [com.huashanlunjian.glbrender.npc.script.GlbNpcScripts] to drop the NPC's cached host, so the new text is
- * evaluated on the next event instead of carrying the old engine state. Text is capped at the config's character
- * limit on arrival; the wire cap is wider so a non-ASCII script is never rejected by the byte limit.
+ * Replaces an NPC's own script ([NpcScriptData]). The server stores it and asks [GlbNpcScripts] to drop the NPC's
+ * cached host, so the new text is evaluated on the next event instead of carrying the old engine state.
  */
-data class SetScriptPacket(val entityId: Int, val source: String, val enabled: Boolean) : CustomPacketPayload {
+data class SetScriptPacket(val entityId: Int, val script: NpcScriptData) : CustomPacketPayload {
     override fun type(): CustomPacketPayload.Type<out CustomPacketPayload> = TYPE
 
     companion object {
@@ -331,95 +285,116 @@ data class SetScriptPacket(val entityId: Int, val source: String, val enabled: B
         val STREAM_CODEC: StreamCodec<RegistryFriendlyByteBuf, SetScriptPacket> = StreamCodec.of(
             { buf, packet ->
                 buf.writeVarInt(packet.entityId)
-                buf.writeUtf(packet.source, MAX_SCRIPT_BYTES)
-                buf.writeBoolean(packet.enabled)
+                buf.writeUtf(packet.script.source, NpcScriptData.MAX_SCRIPT_CHARS)
+                buf.writeBoolean(packet.script.enabled)
+                buf.writeUtf(packet.script.nameId, NpcScriptData.MAX_ID_CHARS)
+                buf.writeUtf(packet.script.worldScriptId, NpcScriptData.MAX_ID_CHARS)
+                buf.writeUtf(packet.script.pythonScriptId, NpcScriptData.MAX_ID_CHARS)
             },
             { buf ->
-                SetScriptPacket(buf.readVarInt(), buf.readUtf(MAX_SCRIPT_BYTES), buf.readBoolean())
+                SetScriptPacket(buf.readVarInt(), NpcScriptData(
+                    source = buf.readUtf(NpcScriptData.MAX_SCRIPT_CHARS),
+                    enabled = buf.readBoolean(),
+                    nameId = buf.readUtf(NpcScriptData.MAX_ID_CHARS),
+                    worldScriptId = buf.readUtf(NpcScriptData.MAX_ID_CHARS),
+                    pythonScriptId = buf.readUtf(NpcScriptData.MAX_ID_CHARS),
+                ))
             },
         )
 
         fun handle(packet: SetScriptPacket, context: IPayloadContext) {
-            context.enqueueWork {
-                val player = context.player() as? ServerPlayer ?: return@enqueueWork
-                val npc = player.level().getEntity(packet.entityId) as? GlbNpc ?: return@enqueueWork
-                if (!GlbNpcEditing.canEdit(player, npc)) {
-                    LOGGER.warn("glbrender: rejected set_script for {} from {} (no editing session)", packet.entityId, player.name)
-                    return@enqueueWork
+            ServerPacketGuards.withEditSession(context, packet.entityId, "set_script") { player, npc ->
+                val script = packet.script
+                if (script != script.coerced()) {
+                    player.displayClientMessage(Component.literal("Not saved: use letters, numbers, _ . or - in IDs."), false)
+                    return@withEditSession
                 }
-                npc.config.scriptSource = packet.source
-                npc.config.scriptEnabled = packet.enabled
-                GlbNpcScripts.onConfigChanged(npc)
-                // Confirm in-game: a saved-but-disabled script is otherwise indistinguishable from a broken one.
-                val state = if (packet.enabled) "enabled" else "DISABLED"
-                player.displayClientMessage(
-                    Component.literal("Script saved: $state, ${packet.source.length} chars"),
-                    false,
-                )
+                // A changed script already triggers the config event. Explicit re-save restarts a latched host.
+                if (npc.data.script == script) GlbNpcScripts.retryIfFailed(npc) else npc.data.script = script
+                val state = if (script.isActive) "on" else "off"
+                player.displayClientMessage(Component.literal(
+                    "Saved ${script.nameId.ifEmpty { npc.stringUUID }}: inline JS $state, " +
+                        "world JS ${script.worldScriptId.ifEmpty { "all" }}, Python ${script.pythonScriptId.ifEmpty { "unassigned" }}",
+                ), false)
+                val duplicate = script.nameId.isNotEmpty() && StageWorld.cast.activeActors().any {
+                    it !== npc && it.isAlive && it.server === player.server && it.nameId == script.nameId
+                }
+                if (duplicate) {
+                    player.displayClientMessage(Component.literal("Duplicate Name ID: rename one NPC or bind by UUID."), false)
+                }
+                if (script.worldScriptId.isNotEmpty() && !GlbNpcScripts.hasWorldScript(script.worldScriptId)) {
+                    player.displayClientMessage(Component.literal("World JS not loaded: ${script.worldScriptId}. Check spelling or reload scripts."), false)
+                }
             }
         }
-
-        /** `writeUtf` caps bytes, not chars: 8k chars of CJK is ~24 KB, so 30 KB is a safe ceiling. */
-        private const val MAX_SCRIPT_BYTES = 30000
     }
 }
 
-/** Registers the payloads on the mod bus. Called from [com.huashanlunjian.glbrender.GlbRenderContent.register] (both dists). */
+/**
+ * Installs built-in payload modules into [GlbPayloadRegistry] and binds it onto NeoForge's mod event bus.
+ * Called from [com.huashanlunjian.glbrender.GlbRenderContent.register] (both dists).
+ */
 object GlbRenderNetwork {
+    const val MODULE_NPC_EDITOR = "npc_editor"
+    const val MODULE_SCRIPT_CONSOLE = "script_console"
+    const val MODULE_WORLD_DATA = "world_data"
+    const val MODULE_STAGE = "stage"
+
+    fun registerBuiltinPayloads(registry: PayloadRegistry = GlbPayloadRegistry) {
+        registry.registerModule(MODULE_NPC_EDITOR) { reg ->
+            reg.registerServerbound(SetModelPacket.TYPE, SetModelPacket.STREAM_CODEC, SetModelPacket::handle)
+            reg.registerServerbound(SetConfigPacket.TYPE, SetConfigPacket.STREAM_CODEC, SetConfigPacket::handle)
+            reg.registerServerbound(SetStatsPacket.TYPE, SetStatsPacket.STREAM_CODEC, SetStatsPacket::handle)
+            reg.registerServerbound(SetAiPacket.TYPE, SetAiPacket.STREAM_CODEC, SetAiPacket::handle)
+            reg.registerServerbound(SetAdvancedPacket.TYPE, SetAdvancedPacket.STREAM_CODEC, SetAdvancedPacket::handle)
+            reg.registerServerbound(SetScriptPacket.TYPE, SetScriptPacket.STREAM_CODEC, SetScriptPacket::handle)
+        }
+        registry.registerModule(MODULE_SCRIPT_CONSOLE) { reg ->
+            reg.registerServerbound(
+                RequestScriptConsolePacket.TYPE,
+                RequestScriptConsolePacket.STREAM_CODEC,
+                RequestScriptConsolePacket::handle,
+            )
+            reg.registerClientbound(
+                SyncScriptConsolePacket.TYPE,
+                SyncScriptConsolePacket.STREAM_CODEC,
+                SyncScriptConsolePacket::handleClient,
+            )
+        }
+        registry.registerModule(MODULE_WORLD_DATA) { reg ->
+            reg.registerClientbound(
+                SyncWorldDataPacket.TYPE,
+                SyncWorldDataPacket.STREAM_CODEC,
+                SyncWorldDataPacket::handleClient,
+            )
+            reg.registerServerbound(
+                SetWorldSectionPacket.TYPE,
+                SetWorldSectionPacket.STREAM_CODEC,
+                SetWorldSectionPacket::handle,
+            )
+        }
+        registry.registerModule(MODULE_STAGE) { reg ->
+            reg.registerClientbound(
+                ScriptCameraPacket.TYPE,
+                ScriptCameraPacket.STREAM_CODEC,
+                ScriptCameraPacket::handleClient,
+            )
+            reg.registerClientbound(
+                ScriptCameraLensPacket.TYPE,
+                ScriptCameraLensPacket.STREAM_CODEC,
+                ScriptCameraLensPacket::handleClient,
+            )
+            reg.registerClientbound(
+                ScriptEffectPacket.TYPE,
+                ScriptEffectPacket.STREAM_CODEC,
+                ScriptEffectPacket::handleClient,
+            )
+        }
+    }
+
     fun register(bus: IEventBus) {
-        bus.addListener(
-            EventPriority.NORMAL,
-            RegisterPayloadHandlersEvent::class.java,
-            Consumer { event ->
-                val registrar = event.registrar("1")
-                registrar.playToServer(SetModelPacket.TYPE, SetModelPacket.STREAM_CODEC) { packet, context ->
-                    SetModelPacket.handle(packet, context)
-                }
-                registrar.playToServer(SetConfigPacket.TYPE, SetConfigPacket.STREAM_CODEC) { packet, context ->
-                    SetConfigPacket.handle(packet, context)
-                }
-                registrar.playToServer(SetStatsPacket.TYPE, SetStatsPacket.STREAM_CODEC) { packet, context ->
-                    SetStatsPacket.handle(packet, context)
-                }
-                registrar.playToServer(SetAiPacket.TYPE, SetAiPacket.STREAM_CODEC) { packet, context ->
-                    SetAiPacket.handle(packet, context)
-                }
-                registrar.playToServer(SetAdvancedPacket.TYPE, SetAdvancedPacket.STREAM_CODEC) { packet, context ->
-                    SetAdvancedPacket.handle(packet, context)
-                }
-                registrar.playToServer(SetScriptPacket.TYPE, SetScriptPacket.STREAM_CODEC) { packet, context ->
-                    SetScriptPacket.handle(packet, context)
-                }
-                // Script console: read-only pull (request -> snapshot reply), gated by the same editing session.
-                registrar.playToServer(
-                    RequestScriptConsolePacket.TYPE,
-                    RequestScriptConsolePacket.STREAM_CODEC,
-                ) { packet, context -> RequestScriptConsolePacket.handle(packet, context) }
-                registrar.playToClient(
-                    SyncScriptConsolePacket.TYPE,
-                    SyncScriptConsolePacket.STREAM_CODEC,
-                ) { packet, context -> SyncScriptConsolePacket.handleClient(packet, context) }
-                // World-level tables: the snapshot is server->client; section replacements are op-gated client->server.
-                registrar.playToClient(SyncWorldDataPacket.TYPE, SyncWorldDataPacket.STREAM_CODEC) { packet, context ->
-                    SyncWorldDataPacket.handleClient(packet, context)
-                }
-                registrar.playToServer(SetWorldSectionPacket.TYPE, SetWorldSectionPacket.STREAM_CODEC) { packet, context ->
-                    SetWorldSectionPacket.handle(packet, context)
-                }
-                // Scripted shots: the server states a shot once, the client glides and holds it.
-                registrar.playToClient(ScriptCameraPacket.TYPE, ScriptCameraPacket.STREAM_CODEC) { packet, context ->
-                    ScriptCameraPacket.handleClient(packet, context)
-                }
-                // Lens settings ride a separate intent so a zoom can outlive (or precede) a shot.
-                registrar.playToClient(ScriptCameraLensPacket.TYPE, ScriptCameraLensPacket.STREAM_CODEC) { packet, context ->
-                    ScriptCameraLensPacket.handleClient(packet, context)
-                }
-                // Transient stage effects (flash, speech bubble): client-local, never synced or saved.
-                registrar.playToClient(ScriptEffectPacket.TYPE, ScriptEffectPacket.STREAM_CODEC) { packet, context ->
-                    ScriptEffectPacket.handleClient(packet, context)
-                }
-            },
-        )
+        registerBuiltinPayloads(GlbPayloadRegistry)
+        GlbPayloadRegistry.bind(bus)
     }
 }
 

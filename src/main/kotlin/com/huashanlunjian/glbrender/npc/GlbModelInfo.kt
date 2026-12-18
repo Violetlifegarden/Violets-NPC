@@ -2,7 +2,6 @@ package com.huashanlunjian.glbrender.npc
 
 import com.google.gson.JsonSyntaxException
 import com.google.gson.annotations.SerializedName
-import net.neoforged.fml.loading.FMLPaths
 import java.nio.file.Path
 
 /**
@@ -27,29 +26,29 @@ class GlbModelInfo {
     @SerializedName("ground_offset_y")
     private var groundOffsetY: Float = 0.0f
 
+    @SerializedName("merge_shared_clips")
+    private var mergeSharedClips: Boolean = false
+
     /**
      * Validates the required fields and resolves into a [GlbModelDescriptor], applying defaults and clamping the
-     * scale like TLM's `decorate()`. Throws [JsonSyntaxException] only for missing/blank `id` or `model`; a missing
-     * asset FILE is not a syntax error, so the caller checks existence and skips (TLM's loader does the same).
+     * scale like TLM's `decorate()`. The caller separately checks that the model file is usable.
      */
-    fun decorate(sourceName: String): GlbModelDescriptor {
+    fun decorate(sourceName: String, gameDir: Path): GlbModelDescriptor {
         val id = id?.takeIf { it.isNotBlank() }
             ?: throw JsonSyntaxException("Expected \"id\" in $sourceName")
         val modelRaw = model?.takeIf { it.isNotBlank() }
             ?: throw JsonSyntaxException("Expected \"model\" in $sourceName (id=$id)")
+        if (!scale.isFinite() || !yawOffset.isFinite() || !groundOffsetY.isFinite()) {
+            throw JsonSyntaxException("Expected finite scale and offsets in $sourceName (id=$id)")
+        }
         return GlbModelDescriptor(
             id = id,
-            modelPath = resolvePath(modelRaw),
+            modelPath = gameDir.resolve(modelRaw),
             scale = scale.coerceIn(SCALE_MIN, SCALE_MAX),
             yawOffset = yawOffset,
             groundOffsetY = groundOffsetY,
+            mergeSharedClips = mergeSharedClips,
         )
-    }
-
-    private fun resolvePath(raw: String): Path {
-        val given = Path.of(raw)
-        if (given.isAbsolute) return given
-        return FMLPaths.GAMEDIR.get().resolve(raw)
     }
 
     companion object {

@@ -1,0 +1,110 @@
+plugins {
+    id 'java-library'
+    id 'org.jetbrains.kotlin.jvm'
+    id 'org.jetbrains.kotlin.plugin.serialization'
+}
+
+version = mod_version
+group = mod_group_id
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+kotlin {
+    jvmToolchain(21)
+}
+
+repositories {
+    mavenLocal()
+    mavenCentral()
+    maven { url = 'https://libraries.minecraft.net/' }
+    maven { url = 'https://maven.neoforged.net/releases' }
+    maven { url = 'https://maven.fabricmc.net/' }
+}
+
+def osName = System.getProperty('os.name').toLowerCase(Locale.ROOT)
+def osArch = System.getProperty('os.arch').toLowerCase(Locale.ROOT)
+def lwjglNatives = {
+    if (osName.contains('win')) {
+        if (osArch.contains('aarch64') || osArch.contains('arm64')) return 'natives-windows-arm64'
+        if (osArch.contains('64')) return 'natives-windows'
+        return 'natives-windows-x86'
+    } else if (osName.contains('mac') || osName.contains('darwin')) {
+        return (osArch.contains('aarch64') || osArch.contains('arm64')) ? 'natives-macos-arm64' : 'natives-macos'
+    } else {
+        return (osArch.contains('aarch64') || osArch.contains('arm64')) ? 'natives-linux-arm64' : 'natives-linux'
+    }
+}()
+
+dependencies {
+    // Pure JVM / OpenGL dependencies only: zero Minecraft or NeoForge types are allowed in :glb-core.
+    api "org.jetbrains.kotlinx:kotlinx-serialization-json:${serialization_version}"
+    api "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:${coroutines_version}"
+    api "org.joml:joml:${joml_version}"
+    api "it.unimi.dsi:fastutil:${fastutil_version}"
+    api "org.lwjgl:lwjgl:${lwjgl_version}"
+    api "org.lwjgl:lwjgl-opengl:${lwjgl_version}"
+    api "org.lwjgl:lwjgl-stb:${lwjgl_version}"
+    api "org.slf4j:slf4j-api:${slf4j_version}"
+
+    // Offscreen headless self-tests create a GLFW OpenGL context with no Minecraft jar at all.
+    testImplementation "org.lwjgl:lwjgl-glfw:${lwjgl_version}"
+    testRuntimeOnly "org.lwjgl:lwjgl:${lwjgl_version}:${lwjglNatives}"
+    testRuntimeOnly "org.lwjgl:lwjgl-glfw:${lwjgl_version}:${lwjglNatives}"
+    testRuntimeOnly "org.lwjgl:lwjgl-opengl:${lwjgl_version}:${lwjglNatives}"
+    testRuntimeOnly "org.lwjgl:lwjgl-stb:${lwjgl_version}:${lwjglNatives}"
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+tasks.register('layoutSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Checks the ported std140/std430 layout math in :glb-core with no Minecraft.'
+    mainClass = 'top.fifthlight.blazerod.render.common.layout.test.LayoutSelfTestKt'
+    classpath = sourceSets.main.output + configurations.runtimeClasspath
+}
+
+tasks.register('glSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Runs the GL shim against an offscreen GLFW context in :glb-core with no Minecraft.'
+    mainClass = 'com.huashanlunjian.glbrender.tools.GlSelfTestKt'
+    classpath = sourceSets.test.runtimeClasspath
+}
+
+tasks.register('renderEngineSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies R0 API closure and R1 GlbRenderEngine/RenderSurface offscreen with no Minecraft.'
+    mainClass = 'com.huashanlunjian.glbrender.render.engine.RenderEngineSelfTestKt'
+    classpath = sourceSets.test.runtimeClasspath
+}
+
+tasks.register('assetPoseSelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies R2 ModelAsset/Handle/HotReload and R3 PosePipeline/Sockets offscreen with no Minecraft.'
+    mainClass = 'com.huashanlunjian.glbrender.render.asset.AssetAndPoseSelfTestKt'
+    classpath = sourceSets.test.runtimeClasspath
+}
+
+tasks.register('entitySelfTest', JavaExec) {
+    group = 'verification'
+    description = 'Verifies R4a EntityRenderer/VisualModifiers/Attachments against real GLB offscreen with no Minecraft.'
+    mainClass = 'com.huashanlunjian.glbrender.render.entity.EntityRenderSelfTestKt'
+    classpath = sourceSets.test.runtimeClasspath
+}
+
+tasks.register('aiPackVerify', JavaExec) {
+    group = 'verification'
+    description = 'Audits all 16 AI pack GLBs, or verifies shared motion on candidates with -PriggedDir. Uses the offscreen engine without Minecraft.'
+    mainClass = 'com.huashanlunjian.glbrender.tools.AiPackVerifyTestKt'
+    classpath = sourceSets.test.runtimeClasspath
+    maxHeapSize = '4g'
+    def props = gradle.startParameter.projectProperties
+    if (props.containsKey('riggedDir')) args "--rigged-dir=${props['riggedDir']}"
+    if (props.containsKey('riggedModels')) args "--rigged-models=${props['riggedModels']}"
+    if (props.containsKey('motionClips')) args "--motion-clips=${props['motionClips']}"
+    if (props.containsKey('motionFrames')) args "--motion-frames=${props['motionFrames']}"
+    if (props['writeConfigs'] == 'true') args '--write-configs'
+    if (props['resetYaw'] == 'true') args '--reset-yaw'
+    if (props['skipStress'] == 'true') args '--skip-stress'
+}

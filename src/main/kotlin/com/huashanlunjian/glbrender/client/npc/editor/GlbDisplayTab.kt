@@ -1,14 +1,13 @@
 package com.huashanlunjian.glbrender.client.npc.editor
 
+import com.huashanlunjian.glbrender.client.ui.core.UiFormatters
 import com.huashanlunjian.glbrender.npc.GlbNpcConfig
-import java.util.Locale
 
 /**
  * Display tab — CustomNPC `GuiNpcDisplay` shape (9-row column, +23px pitch). We do not render skins/capes/overlays, so
  * those rows are replicated as empty placeholder controls; only the rows backed by real features are wired:
  * [modelCycle] (our GLB model id), the scale/yaw/ground [stepper]s (our per-instance transform overrides) and the
- * PBR/Vanilla/Unlit shading cycle. The CNPC "size" field becomes our scale stepper, and yaw/ground/shading — which
- * CNPC has no equivalent for — take rows we would otherwise leave as texture/cape placeholders.
+ * PBR/Vanilla/Unlit shading cycle.
  */
 class GlbDisplayTab(ctx: GlbEditorContext) : GlbEditorTab(ctx) {
     override val title = "Display"
@@ -21,8 +20,10 @@ class GlbDisplayTab(ctx: GlbEditorContext) : GlbEditorTab(ctx) {
         y += 23
 
         label(5, y + 5, "Tint")
-        // Real: per-instance vertex tint, entered as 6 (RRGGBB) or 8 (AARRGGBB) hex digits; commits on Enter.
-        textField(50, y, 100, tintToHex(ctx.tint)) { ctx.tint = hexToTint(it) }
+        // Real: per-instance vertex tint, entered as 6 (RRGGBB) or 8 (AARRGGBB) hex digits; commits on Enter/blur.
+        textField(50, y, 100, UiFormatters.tintToHex(ctx.tint, GlbNpcConfig.NO_TINT)) {
+            ctx.tint = UiFormatters.hexToTint(it, GlbNpcConfig.NO_TINT)
+        }
         label(158, y + 5, "hex, empty = none")
         y += 23
 
@@ -72,21 +73,5 @@ class GlbDisplayTab(ctx: GlbEditorContext) : GlbEditorTab(ctx) {
             GlbNpcConfig.MATERIAL_VANILLA,
             GlbNpcConfig.MATERIAL_UNLIT,
         )
-
-        /** Display a tint as 6 hex digits (RGB); the opaque-white default shows as blank = "no tint". */
-        fun tintToHex(tint: Int): String =
-            if (tint == GlbNpcConfig.NO_TINT) "" else String.format(Locale.ROOT, "%06X", tint and 0xFFFFFF)
-
-        /** Parse a 6 (RRGGBB) or 8 (AARRGGBB) hex color, tolerating a leading '#'; blank/invalid clears to no tint. */
-        fun hexToTint(text: String): Int {
-            val hex = text.trim().removePrefix("#")
-            if (hex.isEmpty()) return GlbNpcConfig.NO_TINT
-            val value = hex.toLongOrNull(16) ?: return GlbNpcConfig.NO_TINT
-            return when (hex.length) {
-                6 -> (0xFF000000L or value).toInt()
-                8 -> value.toInt()
-                else -> GlbNpcConfig.NO_TINT
-            }
-        }
     }
 }

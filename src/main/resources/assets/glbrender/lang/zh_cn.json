@@ -1,3 +1,6 @@
 {
-  "key.glbrender.toggleModel": "显示/隐藏 GLB 测试模型"
+  "entity.glbrender.glb_npc": "Violet 的 NPC",
+  "item.glbrender.glb_npc_spawn_egg": "Violet 的 NPC 刷怪蛋",
+  "screen.glbrender.npc_editor": "Violet 的 NPC 编辑器",
+  "key.glbrender.toggleModel": "显示/隐藏 GLB 玩家模型"
 }

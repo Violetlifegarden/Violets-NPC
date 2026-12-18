@@ -1,10 +1,13 @@
 package com.huashanlunjian.glbrender.client.npc.preview
 
 import com.huashanlunjian.glbrender.client.npc.GlbModelRegistry
+import com.huashanlunjian.glbrender.client.ui.kit.UiTheme
 import com.huashanlunjian.glbrender.npc.GlbModelDescriptor
 import com.huashanlunjian.glbrender.npc.GlbModels
 import com.huashanlunjian.glbrender.npc.GlbNpc
 import com.huashanlunjian.glbrender.npc.GlbNpcConfig
+import com.huashanlunjian.glbrender.render.asset.ModelInstanceHandle
+import com.huashanlunjian.glbrender.render.pose.ClockAnimationContext
 import com.mojang.blaze3d.platform.GlStateManager
 import com.mojang.blaze3d.systems.RenderSystem
 import com.mojang.blaze3d.vertex.BufferUploader
@@ -19,16 +22,11 @@ import net.minecraft.client.renderer.GameRenderer
 import net.minecraft.network.chat.Component
 import org.joml.Matrix4f
 import org.lwjgl.opengl.GL13
-import top.fifthlight.blazerod.model.animation.AnimationContext
 import top.fifthlight.blazerod.model.animation.AnimationState
 import top.fifthlight.blazerod.model.rgbaFromArgb
-import top.fifthlight.blazerod.model.util.MutableFloat
-import top.fifthlight.blazerod.model.util.MutableLong
+import top.fifthlight.blazerod.render.api.animation.AnimationItem
 import top.fifthlight.blazerod.render.api.animation.AnimationItemInstance
 import top.fifthlight.blazerod.render.api.resource.MaterialMode
-import top.fifthlight.blazerod.render.api.resource.ModelInstance
-import top.fifthlight.blazerod.render.api.resource.RenderScene
-import top.fifthlight.blazerod.render.runtime.animation.AnimationItemImpl
 import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.sin
@@ -40,9 +38,8 @@ import kotlin.math.tan
  * clickable list on the right, with play/pause and restart.
  *
  * A dedicated screen rather than an editor tab because the editor is already at CNPC's 420x200 with six tabs;
- * this one is where the render-tuning work will grow. It is opened from the Display tab and reconstructed back
- * into the editor on close: the editor's menu is left open on both sides while the preview is up (see
- * [GlbNpcEditorScreen.keepMenuOnClose]) so the editing session survives and later render edits can still be sent.
+ * this one is where the render-tuning work will grow. It is opened via [com.huashanlunjian.glbrender.client.npc.editor.session.NpcEditorSession]
+ * and returns directly to the active tab on close while keeping the container menu and server edit session open.
  *
  * The model is drawn through the exact same `drawScene` path as the world NPC: same body matrix composition,
  * same tint/shading/light inputs. Playback is driven by a wall-clock [AnimationContext] rather than game ticks,
@@ -56,7 +53,7 @@ class GlbPreviewScreen(
     private val modelId: String,
     private val initialClip: String,
     modelHeight: Float,
-    private val returnTo: () -> Screen?,
+    private val onNavigateBack: () -> Unit,
 ) : Screen(Component.literal("GLB Preview")) {
 
     private val bodyHeight = if (modelHeight > 0.05f) modelHeight else 1.8f
@@ -64,11 +61,11 @@ class GlbPreviewScreen(
     private var left = 0
     private var top = 0
 
-    private var instance: ModelInstance? = null
+    private val handle = ModelInstanceHandle(GlbModelRegistry.assetManager)
     private var clipItem: AnimationItemInstance? = null
     private var clipState: AnimationState? = null
 
-    private var rowsSource: List<AnimationItemImpl>? = null
+    private var rowsSource: List<AnimationItem>? = null
     private var rows: List<Row> = listOf(Row(BIND_POSE, null))
     private var selected = 0
     private var scroll = 0
@@ -77,7 +74,7 @@ class GlbPreviewScreen(
     private var playing = true
     private var lastMillis = 0L
     private var elapsedSeconds = 0f
-    private val clock = PreviewClock()
+    private val clock = ClockAnimationContext()
 
     private var orbitYaw = DEFAULT_YAW
     private var orbitPitch = DEFAULT_PITCH
@@ -90,7 +87,7 @@ class GlbPreviewScreen(
 
     private lateinit var playButton: Button
 
-    private data class Row(val label: String, val clip: AnimationItemImpl?)
+    private data class Row(val label: String, val clip: AnimationItem?)
 
     override fun init() {
         super.init()
@@ -143,20 +140,9 @@ class GlbPreviewScreen(
         ensureVisible()
     }
 
-    private fun ensureInstance(scene: RenderScene): ModelInstance {
-        val current = instance
-        if (current != null && current.scene === scene) return current
-        current?.decreaseReferenceCount()
-        val created = ModelInstance.Factory.of(scene).also { it.increaseReferenceCount() }
-        instance = created
-        // The instance starts at the bind pose, so re-seed whatever was selected before it existed.
-        selectInstancePose()
-        return created
-    }
-
     /** Re-applies the selected row's pose to the current instance (bind pose clears every animation channel). */
     private fun selectInstancePose() {
-        instance?.clearTransform()
+        handle.instance?.clearTransform()
         val clip = rows.getOrNull(selected)?.clip
         clipItem = clip?.let { AnimationItemInstance.Factory.of(it) }
         clipState = clipItem?.createState(clock)
@@ -212,10 +198,10 @@ class GlbPreviewScreen(
 
     /** Renders the model into the offscreen target; false while the scene is still loading or unavailable. */
     private fun drawModel(): Boolean {
-        val scene = GlbModelRegistry.sceneFor(modelId) ?: return false
-        val renderer = GlbModelRegistry.renderer() ?: return false
         val descriptor = GlbModels.descriptor(modelId) ?: return false
-        val inst = ensureInstance(scene)
+        val (_, inst) = handle.acquire(modelId) { _, _ ->
+            selectInstancePose()
+        } ?: return false
 
         advanceClock()
         val item = clipItem
@@ -257,7 +243,6 @@ class GlbPreviewScreen(
 
         GlbPreviewTarget.draw(
             inst,
-            renderer,
             modelMatrix,
             FULL_BRIGHT,
             rgbaFromArgb(config?.tint ?: GlbNpcConfig.NO_TINT),
@@ -298,9 +283,7 @@ class GlbPreviewScreen(
 
     private fun drawPanel(g: GuiGraphics) {
         val right = left + PANEL_W
-        val bottom = top + PANEL_H
-        g.fill(left - 1, top - 1, right + 1, bottom + 1, COLOR_BORDER)
-        g.fill(left, top, right, bottom, PANEL_BG)
+        UiTheme.drawPanel(g, left - 1, top - 1, PANEL_W + 2, PANEL_H + 2)
         g.drawString(font, title.string, left + 8, top + 7, COLOR_TITLE, false)
         val hint = HEADER_HINT
         g.drawString(font, hint, right - font.width(hint) - 8, top + 7, COLOR_DIM, false)
@@ -474,37 +457,14 @@ class GlbPreviewScreen(
     override fun isPauseScreen(): Boolean = false
 
     override fun onClose() {
-        // Back to the editor that opened us; null (the NPC vanished) closes to the game.
-        minecraft?.setScreen(returnTo())
+        onNavigateBack()
     }
 
     override fun removed() {
         super.removed()
-        instance?.decreaseReferenceCount()
-        instance = null
+        handle.close()
         clipItem = null
         clipState = null
-    }
-
-    /** Wall-clock animation source; unset properties read as null, which glTF clips do not query. */
-    private class PreviewClock : AnimationContext {
-        var tick = 0L
-        var delta = 0f
-
-        override fun getGameTick(): Long = tick
-        override fun getDeltaTick(): Float = delta
-
-        @Suppress("UNCHECKED_CAST")
-        override fun <T> getProperty(type: AnimationContext.Property<T>): T? = when (type) {
-            AnimationContext.Property.GameTick -> MutableLong(tick)
-            AnimationContext.Property.DeltaTick -> MutableFloat(delta)
-            else -> null
-        } as T
-
-        override fun getPropertyTypes(): Set<AnimationContext.Property<*>> = setOf(
-            AnimationContext.Property.GameTick,
-            AnimationContext.Property.DeltaTick,
-        )
     }
 
     private companion object {
@@ -552,14 +512,13 @@ class GlbPreviewScreen(
         const val KEY_DOWN = 264
         const val KEY_SPACE = 32
 
-        const val COLOR_TITLE = 0xFFFFFF
+        const val COLOR_TITLE = UiTheme.COLOR_TITLE
         const val COLOR_ROW = 0xD0D0D0
         const val COLOR_ROW_SELECTED = 0xFFFFFF
         const val COLOR_DIM = 0xA0A0A0
-        const val COLOR_BORDER = 0xFF5A5A5A.toInt()
+        val COLOR_BORDER = UiTheme.PANEL_BORDER
         const val COLOR_SELECTED = 0xFF2F4F6F.toInt()
         const val COLOR_HOVER = 0x40FFFFFF
-        val PANEL_BG = 0xF01E1E1E.toInt()
         val VIEWPORT_BG = 0xFF141418.toInt()
         val LIST_BG = 0xFF101010.toInt()
 

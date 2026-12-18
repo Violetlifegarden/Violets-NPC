@@ -1,32 +1,46 @@
 package com.huashanlunjian.glbrender.npc.script
 
-import java.io.PrintWriter
 import java.io.Writer
-import javax.script.Invocable
 import javax.script.ScriptEngine
 
+internal data class ScriptSource(val filename: String, val code: String)
+
+internal class ScriptProgram(val units: List<ScriptSource>) {
+    fun asScript(): String = units.joinToString("\n") { it.code }
+}
+
 /**
- * One loaded script file and the engine that runs it. Deliberately free of Minecraft types so it can be exercised
- * without a game (see `scriptSelfTest`).
+ * One loaded script unit and the [ScriptRuntimeEngine] executing it. Deliberately free of Minecraft types so it can
+ * be exercised without a game (`scriptSelfTest`, `stageSelfTest`).
  *
- * The source is evaluated once; every event afterwards is a call to a global function of the same name, mirroring
- * CustomNPCs' convention (`function interact(event) { ... }`). A missing function is remembered so the next event does
- * not pay for the lookup again, and the first real failure latches [errored] so a broken script cannot spam the log
- * every tick.
- *
- * Each host owns one [stage] timeline, bound into its engine as the global `stage` before evaluation, so a scene's
- * scheduled beats run once per server tick no matter how many NPCs the script serves. [bindings] are globals supplied
- * by the caller — [GlbNpcScripts] passes `cast`, the actor registry — and are bound the same way, before evaluation.
- *
- * Not thread-safe: scripts run on the server thread only.
+ * The source is evaluated once; every event afterwards invokes a global function of the same name. Missing functions
+ * are cached so repeated ticks pay no lookup cost, and the first real throw latches [errored] off.
  */
-class GlbScriptHost(
+class GlbScriptHost internal constructor(
     val name: String,
-    private val engine: ScriptEngine?,
-    private val sources: List<String>,
+    private val runtime: ScriptRuntimeEngine?,
+    private val program: ScriptProgram,
     private val bindings: Map<String, Any> = emptyMap(),
     private val sink: (String) -> Unit = {},
 ) {
+    /** Legacy fragments are one compilation unit, including cross-fragment function hoisting. */
+    constructor(
+        name: String,
+        runtime: ScriptRuntimeEngine?,
+        sources: List<String>,
+        bindings: Map<String, Any> = emptyMap(),
+        sink: (String) -> Unit = {},
+    ) : this(name, runtime, ScriptProgram(listOf(ScriptSource(name, sources.joinToString("\n")))), bindings, sink)
+
+    /** Compatibility constructor accepting a raw JSR-223 [ScriptEngine]. */
+    constructor(
+        name: String,
+        engine: ScriptEngine?,
+        sources: List<String>,
+        bindings: Map<String, Any> = emptyMap(),
+        sink: (String) -> Unit = {},
+    ) : this(name, engine?.let { GlbScriptEngines.wrap(it) }, sources, bindings, sink)
+
     private val missing = HashSet<String>()
     private val recent = ArrayDeque<String>()
     private val pendingOutput = StringBuilder()
@@ -39,10 +53,14 @@ class GlbScriptHost(
                 }
             }
         }
+
         override fun flush() = Unit
-        override fun close() { drain() }
+        override fun close() {
+            drain()
+        }
     }
     private var evaluated = false
+    private var closed = false
 
     /** This script's shared timeline clock (`stage` in script). Ticked by [GlbNpcScripts.serverTick]. */
     val stage: GlbScriptStage = GlbScriptStage { fail(it) }
@@ -51,28 +69,35 @@ class GlbScriptHost(
     var errored = false
         private set
 
-    fun fire(function: String, event: Any) {
-        val engine = engine ?: return
-        if (errored || function in missing) return
-        if (!evaluated) {
-            engine.context.writer = PrintWriter(captured, true)
-            engine.context.errorWriter = PrintWriter(captured, true)
-            try {
-                // Bind the timeline before evaluation so the source can reference `stage` at top level too.
-                engine.put("stage", stage)
-                for ((key, value) in bindings) engine.put(key, value)
-                engine.eval(sources.joinToString("\n"))
-                evaluated = true
-            } catch (t: Throwable) {
-                fail(t)
-            }
-            drain()
-            if (errored) return
-        }
+    internal fun load(): Boolean {
+        val engine = runtime ?: return false
+        if (closed || errored) return false
+        if (evaluated) return true
+        var filename = name
         try {
-            (engine as Invocable).invokeFunction(function, event)
+            engine.setWriters(captured, captured)
+            engine.bind("stage", stage)
+            for ((key, value) in bindings) engine.bind(key, value)
+            for (unit in program.units) {
+                filename = unit.filename
+                engine.evalNamed(filename, unit.code)
+            }
+            evaluated = true
         } catch (t: Throwable) {
-            if (isMissingFunction(t)) missing += function else fail(t)
+            fail(t, filename)
+        } finally {
+            drain()
+        }
+        return evaluated
+    }
+
+    fun fire(function: String, event: Any) {
+        val engine = runtime ?: return
+        if (function in missing || !load()) return
+        try {
+            engine.invokeFunction(function, event)
+        } catch (t: Throwable) {
+            if (engine.isMissingFunction(t)) missing += function else fail(t)
         } finally {
             drain()
         }
@@ -81,21 +106,27 @@ class GlbScriptHost(
     /** The last [MAX_LOG] lines the script printed, oldest first. */
     fun console(): List<String> = recent.toList()
 
-    /**
-     * Advances the timeline clock by one tick and flushes whatever its callbacks printed, so `print` inside a
-     * scheduled beat shows up in the console at that beat instead of waiting for the script's next event.
-     */
+    /** Advances the timeline clock by one tick and flushes any lines printed by its callbacks. */
     fun tickStage() {
+        if (closed || errored) return
         stage.tick()
         drain()
     }
 
-    private fun fail(t: Throwable) {
-        errored = true
-        sink("script $name failed: ${t.message ?: t::class.java.name}")
+    /** Let a running scene hand back camera and actors before the world script list is replaced. */
+    internal fun close() {
+        if (closed) return
+        if (evaluated) fire("__glbSceneUnload", Unit)
+        closed = true
+        stage.clear()
     }
 
-    // Complete lines must reach observers before the script executes its next command.
+    private fun fail(t: Throwable, filename: String = name) {
+        errored = true
+        stage.clear()
+        sink("script $filename failed: ${t.message ?: t::class.java.name}")
+    }
+
     private fun drain() {
         val line = pendingOutput.toString()
         pendingOutput.setLength(0)
@@ -104,9 +135,6 @@ class GlbScriptHost(
         recent.addLast(line)
         sink(line)
     }
-
-    private fun isMissingFunction(t: Throwable): Boolean =
-        generateSequence(t) { it.cause }.any { it is NoSuchMethodException }
 
     private companion object {
         const val MAX_LOG = 50

@@ -1,3 +1,6 @@
 {
-  "key.glbrender.toggleModel": "Toggle GLB test model"
+  "entity.glbrender.glb_npc": "Violet's NPC",
+  "item.glbrender.glb_npc_spawn_egg": "Violet's NPC Spawn Egg",
+  "screen.glbrender.npc_editor": "Violet's NPC Editor",
+  "key.glbrender.toggleModel": "Toggle GLB player model"
 }

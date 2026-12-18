@@ -6,7 +6,6 @@
   "client": [
     "GlbCameraMixin",
     "LightTextureAccessors",
-    "MinecraftUpdateTitleMixin",
     "OverlayTextureAccessors"
   ],
   "injectors": {

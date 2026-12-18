@@ -1,17 +1,16 @@
 package com.huashanlunjian.glbrender.client.npc.editor
 
 import com.huashanlunjian.glbrender.client.npc.world.GlbNpcWorldCache
+import com.huashanlunjian.glbrender.client.ui.core.UiFormatters
 import com.huashanlunjian.glbrender.npc.world.GlbNpcWorldData
 import com.huashanlunjian.glbrender.npc.world.GlbTransportLocation
 import net.minecraft.client.Minecraft
-import net.minecraft.client.gui.screens.Screen
 
 /**
- * Global → Transport Locations. Named waypoints a transporter role would move NPCs to; the transporter role itself is
- * still a placeholder, so for now these are data plus an "add the spot I'm standing on" shortcut.
+ * Global -> Transport Locations. Named waypoints with an "Add here" shortcut capturing the player's current position.
  */
-class GlbWorldTransportSubScreen(returnTo: () -> Screen?) :
-    GlbWorldSubScreen("Transport", GlbNpcWorldData.SECTION_TRANSPORT, returnTo) {
+class GlbWorldTransportSubScreen(onNavigateBack: () -> Unit) :
+    GlbWorldSubScreen("Transport", GlbNpcWorldData.SECTION_TRANSPORT, onNavigateBack) {
 
     private val entries = GlbNpcWorldCache.transport().map { it.copyLocation() }.toMutableList()
 
@@ -24,7 +23,7 @@ class GlbWorldTransportSubScreen(returnTo: () -> Screen?) :
     override fun buildFields() {
         if (entries.isEmpty()) return
         val location = entries[index]
-        label(20, 62, "Id", COLOR_DIM)
+        hint(20, 62, "Id")
         label(90, 62, location.id.toString())
         label(20, 86, "Name")
         text(90, 82, 300, location.name, GlbTransportLocation.MAX_NAME) { value ->
@@ -35,16 +34,16 @@ class GlbWorldTransportSubScreen(returnTo: () -> Screen?) :
         label(90, 128, "X")
         label(190, 128, "Y")
         label(290, 128, "Z")
-        text(90, 138, 90, coord(location.x), MAX_COORD_FIELD) { value ->
+        text(90, 138, 90, UiFormatters.coord(location.x), MAX_COORD_FIELD) { value ->
             value.trim().toDoubleOrNull()?.let { location.x = it }
         }
-        text(190, 138, 90, coord(location.y), MAX_COORD_FIELD) { value ->
+        text(190, 138, 90, UiFormatters.coord(location.y), MAX_COORD_FIELD) { value ->
             value.trim().toDoubleOrNull()?.let { location.y = it }
         }
-        text(290, 138, 90, coord(location.z), MAX_COORD_FIELD) { value ->
+        text(290, 138, 90, UiFormatters.coord(location.z), MAX_COORD_FIELD) { value ->
             value.trim().toDoubleOrNull()?.let { location.z = it }
         }
-        label(20, 164, "Add here stores your current position and dimension.", COLOR_DIM)
+        hint(20, 164, "Add here stores your current position and dimension.")
     }
 
     override fun addEntry() {
@@ -60,22 +59,24 @@ class GlbWorldTransportSubScreen(returnTo: () -> Screen?) :
                 z = player.z,
             ),
         )
-        index = entries.lastIndex
         commit()
     }
 
     override fun removeEntry(index: Int) {
-        if (entries.isEmpty()) return
+        if (index !in entries.indices) return
         entries.removeAt(index)
-        this.index = this.index.coerceIn(0, (entries.size - 1).coerceAtLeast(0))
         commit()
     }
 
-    override fun commit() = sendSection(GlbNpcWorldData.entriesTag(entries.map { it.toTag() }))
+    override fun syncFromCache(data: GlbNpcWorldData): Boolean {
+        val incoming = data.transport().map { it.copyLocation() }
+        if (incoming == entries) return false
+        entries.clear()
+        entries.addAll(incoming)
+        return true
+    }
 
-    private fun coord(value: Double): String =
-        if (value == Math.floor(value) && !value.isInfinite()) value.toLong().toString()
-        else String.format(java.util.Locale.ROOT, "%.2f", value)
+    override fun commit() = sendSection(GlbNpcWorldData.entriesTag(entries.map { it.toTag() }))
 
     private companion object {
         const val MAX_DIMENSION_FIELD = 64

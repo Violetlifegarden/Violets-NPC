@@ -1,8 +1,8 @@
 package com.huashanlunjian.glbrender.npc.world
 
+import com.huashanlunjian.glbrender.net.transport.GlbNetwork
 import com.huashanlunjian.glbrender.npc.net.SyncWorldDataPacket
 import net.minecraft.server.level.ServerPlayer
-import net.neoforged.neoforge.network.PacketDistributor
 
 /**
  * Sends the world-data snapshot: once to a player on login (so the client cache exists before any editor or dialog
@@ -11,10 +11,10 @@ import net.neoforged.neoforge.network.PacketDistributor
 object GlbNpcWorldEvents {
     fun syncTo(player: ServerPlayer) {
         val data = GlbNpcWorldData.get(player.server)
-        PacketDistributor.sendToPlayer(player, SyncWorldDataPacket(data.snapshot()))
+        GlbNetwork.sendToPlayer(player, SyncWorldDataPacket(data.snapshot()))
     }
 
     fun broadcast(data: GlbNpcWorldData) {
-        PacketDistributor.sendToAllPlayers(SyncWorldDataPacket(data.snapshot()))
+        GlbNetwork.sendToAllPlayers(SyncWorldDataPacket(data.snapshot()))
     }
 }

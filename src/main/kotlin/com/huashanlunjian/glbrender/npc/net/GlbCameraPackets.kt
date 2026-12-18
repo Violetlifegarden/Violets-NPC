@@ -1,6 +1,7 @@
 package com.huashanlunjian.glbrender.npc.net
 
-import com.huashanlunjian.glbrender.npc.GlbNpcClientHooks
+import com.huashanlunjian.glbrender.net.bridge.ClientNetEvent
+import com.huashanlunjian.glbrender.net.transport.ServerPacketGuards
 import net.minecraft.network.RegistryFriendlyByteBuf
 import net.minecraft.network.codec.StreamCodec
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload
@@ -103,7 +104,7 @@ data class ScriptCameraPacket(
             if (packet.mode == MODE_ATTACH && packet.entityId == NO_ENTITY) return
             if (packet.mode == MODE_FRAME && packet.focusIds.isEmpty()) return
             if (packet.mode !in setOf(MODE_RESET, MODE_ATTACH) && !packet.hasFiniteTarget()) return
-            context.enqueueWork { GlbNpcClientHooks.applyCamera?.invoke(packet) }
+            ServerPacketGuards.dispatchClient(context, ClientNetEvent.CameraShotReceived(packet))
         }
 
         private fun ScriptCameraPacket.hasFiniteTarget(): Boolean =
@@ -162,7 +163,7 @@ data class ScriptCameraLensPacket(
 
         fun handleClient(packet: ScriptCameraLensPacket, context: IPayloadContext) {
             if (packet.fov.isInfinite() || packet.roll.isInfinite()) return
-            context.enqueueWork { GlbNpcClientHooks.applyCameraLens?.invoke(packet) }
+            ServerPacketGuards.dispatchClient(context, ClientNetEvent.CameraLensReceived(packet))
         }
     }
 }

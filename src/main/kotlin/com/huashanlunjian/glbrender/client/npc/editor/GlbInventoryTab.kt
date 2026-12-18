@@ -27,10 +27,9 @@ class GlbInventoryTab(ctx: GlbEditorContext) : GlbEditorTab(ctx) {
             label(211, 19 + index * 21, "Drop ${index + 1}")
             val initial = chances.getOrNull(index)?.trim().orEmpty()
                 .ifEmpty { ctx.fmt(GlbNpcConfig.DEFAULT_DROP_CHANCE, 1) }
-            // Commits on Enter (no per-keystroke packet); the server clamps to 0..100 and echoes the value back.
+            // textField commits via configForm automatically (no duplicate SetConfigPacket).
             textField(301, 14 + index * 21, 60, initial) { raw ->
                 ctx.setDropChance(index, raw.trim().toFloatOrNull() ?: GlbNpcConfig.DEFAULT_DROP_CHANCE)
-                ctx.applyConfig()
             }
         }
     }

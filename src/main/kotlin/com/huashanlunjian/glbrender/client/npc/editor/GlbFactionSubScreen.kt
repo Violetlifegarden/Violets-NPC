@@ -1,28 +1,31 @@
 package com.huashanlunjian.glbrender.client.npc.editor
 
 import com.huashanlunjian.glbrender.client.npc.world.GlbNpcWorldCache
+import com.huashanlunjian.glbrender.client.ui.core.UiFormatters
 import com.huashanlunjian.glbrender.npc.GlbNpcAdvanced
-import net.minecraft.client.gui.screens.Screen
 
 /**
- * Advanced → Factions (CustomNPC `GuiNpcFactions`): assigns the NPC one world faction and flips the two behavior
- * switches. Factions themselves are created/renamed in Global → Factions; here only the id is stored, so a rename
- * there updates this label immediately.
+ * Advanced -> Factions (CustomNPC `GuiNpcFactions`): assigns one world faction and flips behavior switches.
+ * Subscribes reactively to [GlbNpcWorldCache] so renames or deletions from Global -> Factions update immediately.
  */
 class GlbFactionSubScreen(
     advanced: GlbNpcAdvanced,
     onCommit: () -> Unit,
-    returnTo: () -> Screen?,
-) : GlbAdvancedSubScreen("Factions", advanced, onCommit, returnTo) {
+    onNavigateBack: () -> Unit,
+) : GlbAdvancedSubScreen("Factions", advanced, onCommit, onNavigateBack) {
 
     override fun build() {
+        track(GlbNpcWorldCache.subscribe { _, _ -> requestRefresh() })
+
         val factions = GlbNpcWorldCache.factions()
         val options = arrayOf(NONE_LABEL) + factions.map { it.name }.toTypedArray()
         val initial = factions.indexOfFirst { it.id == advanced.faction } + 1
 
         label(20, 34, "Faction")
-        cycle(150, 28, 240, options, initial.coerceAtLeast(0)) { index ->
+        form.cycle(150, 28, 240, options, initial.coerceAtLeast(0)) { index ->
             advanced.faction = factions.getOrNull(index - 1)?.id ?: GlbNpcAdvanced.FACTION_NONE
+            commit()
+            rebuildWidgets()
         }
 
         label(20, 62, "Attack other factions")
@@ -33,12 +36,12 @@ class GlbFactionSubScreen(
 
         val current = factions.firstOrNull { it.id == advanced.faction }
         if (current != null) {
-            label(20, 124, "Color", COLOR_DIM)
-            label(150, 124, "#%06X".format(current.color and 0xFFFFFF))
+            hint(20, 124, "Color")
+            label(150, 124, "#${UiFormatters.rgbToHex(current.color)}")
         } else {
-            label(20, 124, "None = neutral: no allies, never attacks over faction.", COLOR_DIM)
+            hint(20, 124, "None = neutral: no allies, never attacks over faction.")
         }
-        label(20, 160, "Create and recolor factions in Global -> Factions.", COLOR_DIM)
+        hint(20, 160, "Create and recolor factions in Global -> Factions.")
     }
 
     private companion object {

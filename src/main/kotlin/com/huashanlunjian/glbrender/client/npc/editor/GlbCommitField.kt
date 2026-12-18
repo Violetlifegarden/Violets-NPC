@@ -6,10 +6,8 @@ import net.minecraft.client.gui.components.EditBox
 import net.minecraft.network.chat.Component
 
 /**
- * A CustomNPC-style editable text field (`GuiTextFieldNop`) that commits on Enter — the one placeholder-turned-real
- * input in the editor (the Display·Name row). It deliberately does NOT send a packet on every keystroke (that would
- * spam the server); it fires [onCommit] only when the player presses Enter, mirroring how CNPC defers the save to
- * focus-loss / tab-switch. Sub-screens whose text must survive clicking "Done" straight away pass [commitOnBlur].
+ * A CustomNPC-style editable text field (`GuiTextFieldNop`) that commits on Enter and (optionally) on blur/flush,
+ * with dirty-value deduplication so focusing and leaving a field without changing text never sends redundant packets.
  */
 class GlbCommitField(
     font: Font,
@@ -18,18 +16,37 @@ class GlbCommitField(
     width: Int,
     initial: String,
     private val maxLength: Int = MAX_LENGTH,
-    private val commitOnBlur: Boolean = false,
+    private val commitOnBlur: Boolean = true,
     private val onCommit: (String) -> Unit,
 ) : EditBox(font, x, y, width, HEIGHT, Component.empty()) {
+
+    private var lastCommitted: String = initial
 
     init {
         setMaxLength(maxLength)
         value = initial
+        // EditBox.setValue may truncate to maxLength; keep lastCommitted aligned with the actual box text.
+        lastCommitted = value
+    }
+
+    /** Commits the current text only if it differs from the last committed value. */
+    fun commitIfDirty(): Boolean {
+        val current = value
+        if (current == lastCommitted) return false
+        lastCommitted = current
+        onCommit(current)
+        return true
+    }
+
+    /** Updates the displayed value and marks it clean so programmatic refreshes do not trigger a commit. */
+    fun syncValue(newValue: String) {
+        value = newValue
+        lastCommitted = value
     }
 
     override fun keyPressed(keyCode: Int, scanCode: Int, modifiers: Int): Boolean {
         if (isEnter(keyCode)) {
-            onCommit(value)
+            commitIfDirty()
             setFocused(false)
             return true
         }
@@ -39,7 +56,9 @@ class GlbCommitField(
     override fun setFocused(focused: Boolean) {
         val wasFocused = isFocused
         super.setFocused(focused)
-        if (commitOnBlur && wasFocused && !focused) onCommit(value)
+        if (commitOnBlur && wasFocused && !focused) {
+            commitIfDirty()
+        }
     }
 
     private fun isEnter(keyCode: Int): Boolean =

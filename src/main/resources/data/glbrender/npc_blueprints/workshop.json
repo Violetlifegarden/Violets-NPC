@@ -1,0 +1,17 @@
+{
+  "dimensions": { "width": 5, "height": 3, "length": 4 },
+  "palette": {
+    ".": "minecraft:air",
+    "A": "minecraft:polished_andesite",
+    "P": "minecraft:oak_planks",
+    "L": "minecraft:stripped_oak_log[axis=y]",
+    "C": "minecraft:crafting_table",
+    "S": "minecraft:stonecutter",
+    "T": "minecraft:smithing_table"
+  },
+  "slices": [
+    ["AAAAA", "APPPA", "APPPA", "AAAAA"],
+    [".....", ".....", ".....", "LCSTL"],
+    [".....", ".....", ".....", "L...L"]
+  ]
+}
